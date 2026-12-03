@@ -1,5 +1,6 @@
 const { safeHandle } = require('./safeHandle');
 const aiService = require('../services/ai.service');
+const recommendationsService = require('../services/recommendations.service');
 const agentService = require('../services/agent/agent.service');
 
 function registerAIHandlers() {
@@ -61,6 +62,9 @@ function registerAIHandlers() {
     const { items, supplierId, notes } = payload || {};
     return aiService.createPurchaseDraftFromSuggestions(items, supplierId, notes);
   });
+
+  // One draft per supplier, built from variant ids and quantities only (prices and suppliers are read on the server).
+  safeHandle('ai:createPurchaseDrafts', (event, payload) => recommendationsService.createPurchaseDrafts(payload));
 }
 
 module.exports = { registerAIHandlers };

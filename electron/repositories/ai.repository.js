@@ -47,6 +47,18 @@ function getLastSupplierForVariant(variantId) {
   `).get(variantId);
 }
 
+// Purchase prices for one item from one supplier (any supplier when null), newest first.
+function getRecentPurchasePrices(variantId, supplierId, limit = 2) {
+  return db.prepare(`
+    SELECT pi.purchase_price AS price
+    FROM purchase_items pi
+    JOIN purchases p ON p.id = pi.purchase_id
+    WHERE pi.variant_id = @variantId AND (@supplierId IS NULL OR p.supplier_id = @supplierId)
+    ORDER BY p.created_at DESC, p.id DESC
+    LIMIT @limit
+  `).all({ variantId, supplierId: supplierId ?? null, limit }).map((r) => r.price);
+}
+
 // Average invoice amount and invoice count since the date modifier.
 function getSalesAmountStats(dateModifier) {
   return db.prepare(`
@@ -336,6 +348,7 @@ module.exports = {
   findCustomersByName,
   getVariantSalesVelocity,
   getLastSupplierForVariant,
+  getRecentPurchasePrices,
   getSalesAmountStats,
   getSalesAmountVariance,
   getSalesAboveAmount,

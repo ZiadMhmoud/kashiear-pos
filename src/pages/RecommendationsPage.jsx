@@ -1,27 +1,37 @@
 import { useCallback, useEffect, useState } from 'react';
 import * as aiApi from '../api/ai.js';
 import { openWhatsapp } from '../utils/whatsapp.js';
+import ImpactBand from '../components/recommendations/ImpactBand.jsx';
+import InsightCard from '../components/recommendations/InsightCard.jsx';
+import BuyList from '../components/recommendations/BuyList.jsx';
+import OrderNotice from '../components/recommendations/OrderNotice.jsx';
+import MenuEngineering from '../components/recommendations/MenuEngineering.jsx';
+import { AnomalyList, DeadStockList } from '../components/recommendations/SimpleLists.jsx';
+import { count } from '../components/recommendations/format.js';
 import '../styles/recommendations.css';
 
-const URGENCY = { critical: 'عاجل', warning: 'قريبًا', moderate: 'متوسط', safe: 'آمن' };
-const SEVERITY = { danger: 'خطير', warning: 'تحذير', info: 'معلومة' };
-const INSIGHT_SEVERITY = { critical: 'عاجل', warning: 'مهم', info: 'فرصة' };
 const TABS = [
   { key: 'smart', label: 'الأولويات الذكية' },
   { key: 'reorder', label: 'ماذا أشتري' },
   { key: 'dead', label: 'أصناف راكدة' },
   { key: 'anomalies', label: 'تنبيهات غير معتادة' },
+  { key: 'menu', label: 'هندسة المنيو', isNew: true },
 ];
+const RESTAURANT = 'cafe_restaurant';
 
-const money = (n) => Number(n || 0).toLocaleString('ar-EG', { maximumFractionDigits: 2 });
-const variantName = (r) => [r.productName, r.size, r.color].filter(Boolean).join(' - ');
-
-// Read-only: every number comes from the ai:* handlers; nothing here writes.
+// Every number comes from the ai:* / insights:* handlers. The screen only writes when the owner taps an
+// action (an order, snooze or dismiss), and an order asks for a second tap to confirm.
 function RecommendationsPage({ sectorKey = 'retail', onNavigate }) {
   const [tab, setTab] = useState('smart');
   const [data, setData] = useState({});
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState('');
+  const [notice, setNotice] = useState(null);
+  const [busyId, setBusyId] = useState(null);
+  const [confirmId, setConfirmId] = useState(null);
+  const [unchecked, setUnchecked] = useState(() => new Set());
+  const [confirmBuy, setConfirmBuy] = useState(false);
+  const [menu, setMenu] = useState({ status: 'idle' }); // loaded the first time its tab opens: it reads costs, so it can be refused
   // UI-only preference: the owner's own number for the daily summary. Sending stays a manual tap in WhatsApp.
   const [ownerPhone, setOwnerPhone] = useState(() => localStorage.getItem('owner_whatsapp') || '');
 
@@ -34,16 +44,18 @@ function RecommendationsPage({ sectorKey = 'retail', onNavigate }) {
     }
   };
 
-  const load = useCallback(async () => {
-    setLoading(true);
+  const load = useCallback(async ({ quiet = false } = {}) => {
+    if (!quiet) setLoading(true);
     try {
-      const [reorder, dead, anomalies, smart] = await Promise.all([
+      const [reorder, dead, anomalies, smart, savings] = await Promise.all([
         aiApi.getPurchaseSuggestions(),
         aiApi.getDeadStockReport(),
         aiApi.getSalesAnomalies(),
         aiApi.getSmartInsights({ sectorKey }),
+        // The saving figure is a bonus: if it fails the rest of the screen still works.
+        aiApi.getMonthlySavings().catch(() => null),
       ]);
-      setData({ reorder, dead, anomalies, smart });
+      setData({ reorder, dead, anomalies, smart, savings });
       setError('');
     } catch (err) {
       setError(err.message || 'تعذر تحميل التوصيات');
@@ -54,141 +66,175 @@ function RecommendationsPage({ sectorKey = 'retail', onNavigate }) {
 
   useEffect(() => { load(); }, [load]);
 
-  const { reorder, dead, anomalies, smart } = data;
+  const { reorder, dead, anomalies, smart, savings } = data;
+  const insights = smart?.insights || [];
   const smartSupported = smart ? smart.supported : true;
-  const tabs = smartSupported ? TABS : TABS.filter((t) => t.key !== 'smart');
-  const activeTab = !smartSupported && tab === 'smart' ? 'reorder' : tab;
+  const tabs = TABS.filter((t) => (t.key !== 'smart' || smartSupported) && (t.key !== 'menu' || sectorKey === RESTAURANT));
+  const activeTab = tabs.some((t) => t.key === tab) ? tab : 'reorder';
+
+  useEffect(() => {
+    if (activeTab !== 'menu' || menu.status !== 'idle') return;
+    setMenu({ status: 'loading' });
+    aiApi.getMenuEngineering()
+      .then((data) => setMenu({ status: 'ok', data }))
+      .catch((err) => setMenu({ status: 'error', message: err.message || 'تعذر تحميل هندسة المنيو' }));
+  }, [activeTab, menu.status]);
   const counts = {
-    smart: smart?.summary?.count,
+    smart: smart ? insights.length : undefined,
     reorder: reorder?.totalItemsToReorder,
     dead: dead?.totalDeadVariants,
     anomalies: anomalies?.anomaliesCount,
   };
 
+  const removeInsight = (id) => setData((d) => ({ ...d, smart: { ...d.smart, insights: d.smart.insights.filter((x) => x.id !== id) } }));
+
+  const hide = async (insight, call) => {
+    setBusyId(insight.id);
+    try {
+      await call({ insightId: insight.id, kind: insight.kind });
+      removeInsight(insight.id);
+      setConfirmId(null);
+    } catch (err) {
+      setError(err.message || 'تعذر تنفيذ الطلب');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const act = async (insight) => {
+    if (insight.action?.kind !== 'createPurchase') {
+      if (insight.action && onNavigate) onNavigate(insight.action.page);
+      return;
+    }
+    if (confirmId !== insight.id) { setConfirmId(insight.id); return; } // first tap only asks
+    setBusyId(insight.id);
+    try {
+      const result = await aiApi.createPurchaseDrafts({
+        items: insight.action.payload.items, insightId: insight.id, impactEGP: insight.impactEGP, confidence: insight.confidence,
+      });
+      setNotice(result);
+      setConfirmId(null);
+      await load({ quiet: true });
+    } catch (err) {
+      setError(err.message || 'تعذر إنشاء أمر الشراء');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
+  const toggleRow = (variantId) => {
+    setConfirmBuy(false);
+    setUnchecked((prev) => {
+      const next = new Set(prev);
+      if (next.has(variantId)) next.delete(variantId); else next.add(variantId);
+      return next;
+    });
+  };
+
+  const submitBuy = async () => {
+    if (!confirmBuy) { setConfirmBuy(true); return; }
+    const items = reorder.suggestions
+      .filter((s) => s.variantId && s.suggestedQuantity > 0 && !unchecked.has(s.variantId))
+      .map((s) => ({ variantId: s.variantId, quantity: s.suggestedQuantity }));
+    setBusyId('buy');
+    try {
+      setNotice(await aiApi.createPurchaseDrafts({ items }));
+      setConfirmBuy(false);
+      await load({ quiet: true });
+    } catch (err) {
+      setError(err.message || 'تعذر إنشاء أوامر الشراء');
+    } finally {
+      setBusyId(null);
+    }
+  };
+
   return (
     <section className="rec-page">
-      <header className="rec-header">
-        <div>
-          <h1>التوصيات الذكية</h1>
-          <p>اقتراحات محسوبة من مبيعاتك ومخزونك الفعلي. للاطلاع فقط ولا تغيّر أي بيانات.</p>
-        </div>
-        <div className="rec-actions">
-          <input
-            className="rec-phone" inputMode="tel" placeholder="رقم واتساب صاحب المحل" aria-label="رقم واتساب صاحب المحل"
-            value={ownerPhone}
-            onChange={(e) => { setOwnerPhone(e.target.value); localStorage.setItem('owner_whatsapp', e.target.value); }}
-          />
-          <button type="button" className="primary-btn" onClick={sendDigest} disabled={!ownerPhone.trim()}>ملخص اليوم على واتساب</button>
-          <button type="button" className="primary-btn" onClick={load} disabled={loading}>
-            {loading ? 'جارٍ التحديث...' : 'تحديث'}
-          </button>
-        </div>
-      </header>
+      <div className="rec-inner">
+        <header className="rec-header">
+          <div className="rec-header-text">
+            <h1>التوصيات الذكية</h1>
+            <p>اقتراحات محسوبة من مبيعاتك ومخزونك الفعلي. كل توصية ليها زر تنفيذ، وأي تغيير بيتأكد منك الأول.</p>
+          </div>
+          <div className="rec-actions">
+            <input
+              className="rec-phone" inputMode="tel" placeholder="رقم واتساب صاحب المحل" aria-label="رقم واتساب صاحب المحل"
+              value={ownerPhone}
+              onChange={(e) => { setOwnerPhone(e.target.value); localStorage.setItem('owner_whatsapp', e.target.value); }}
+            />
+            <button type="button" className="rec-btn rec-btn--glass" onClick={sendDigest} disabled={!ownerPhone.trim()}>ملخص اليوم على واتساب</button>
+            <button type="button" className="rec-btn rec-btn--primary" onClick={() => load()} disabled={loading}>
+              {loading ? 'جارٍ التحديث...' : 'تحديث'}
+            </button>
+          </div>
+        </header>
 
-      {error && <p className="rec-error" role="alert">{error}</p>}
+        {error && <p className="rec-error" role="alert">{error}</p>}
+        {notice && <OrderNotice result={notice} onClose={() => setNotice(null)} />}
 
-      <div className="rec-tabs" role="tablist">
-        {tabs.map((t) => (
-          <button
-            key={t.key}
-            type="button"
-            role="tab"
-            aria-selected={activeTab === t.key}
-            className={`rec-tab${activeTab === t.key ? ' is-active' : ''}`}
-            onClick={() => setTab(t.key)}
-          >
-            {t.label}{counts[t.key] != null ? ` (${counts[t.key]})` : ''}
-          </button>
-        ))}
-      </div>
+        {!loading && smart && <ImpactBand savings={savings} insights={insights} />}
 
-      {!loading && activeTab === 'smart' && smart && (
-        <>
-          <p className="rec-summary">
-            قيمة ما على المحك: <strong>{money(smart.summary.totalImpactEGP)}</strong>
-            {' · '}كل بند محسوب من توقع الطلب على مبيعاتك الفعلية، والثقة بتقل لما بيانات الصنف تكون قليلة.
-          </p>
-          {smart.insights.length === 0 && <p className="rec-empty">مفيش حاجة محتاجة تدخّل دلوقتي.</p>}
-          <ul className="rec-insights">
-            {smart.insights.map((i) => (
-              <li key={i.id} className={`rec-insight rec-insight--${i.severity}`}>
-                <div className="rec-insight-head">
-                  <span className={`rec-badge rec-badge--${i.severity}`}>{INSIGHT_SEVERITY[i.severity]}</span>
-                  <strong>{i.title}</strong>
-                </div>
-                <p>{i.why}</p>
-                <div className="rec-insight-foot">
-                  <span>الأثر التقديري: {money(i.impactEGP)} · الثقة {Math.round(i.confidence * 100)}%</span>
-                  {i.action && onNavigate && (
-                    <button type="button" className="primary-btn" onClick={() => onNavigate(i.action.page)}>{i.action.label}</button>
-                  )}
-                </div>
-              </li>
+        <div className="rec-segments-wrap">
+          <div className="rec-segments" role="tablist" aria-label="أقسام التوصيات">
+            {tabs.map((t) => (
+              <button
+                key={t.key}
+                type="button"
+                role="tab"
+                aria-selected={activeTab === t.key}
+                className={`rec-segment${activeTab === t.key ? ' is-active' : ''}`}
+                onClick={() => setTab(t.key)}
+              >
+                {t.label}
+                {t.isNew ? <span className="rec-count rec-count--new">جديد</span> : counts[t.key] != null && <span className="rec-count">{count(counts[t.key])}</span>}
+              </button>
             ))}
-          </ul>
-        </>
-      )}
+          </div>
+        </div>
 
-      {!loading && activeTab === 'reorder' && reorder && (
-        <>
-          <p className="rec-summary">ميزانية الشراء التقديرية: <strong>{money(reorder.totalEstimatedBudget)}</strong></p>
-          <RecTable
-            empty="لا توجد أصناف تحتاج إعادة طلب الآن."
-            head={['الصنف', 'المتاح', 'المبيع يوميًا', 'يكفي (يوم)', 'الكمية المقترحة', 'التكلفة', 'المورد', 'الأولوية']}
-            rows={reorder.suggestions.map((s) => [
-              variantName(s), s.currentStock, s.avgDailySales, s.daysRemaining,
-              s.suggestedQuantity, money(s.estimatedCost), s.supplierName,
-              <span key="u" className={`rec-badge rec-badge--${s.urgency}`}>{URGENCY[s.urgency] || s.urgency}</span>,
-            ])}
+        {!loading && activeTab === 'smart' && smart && (
+          <>
+            <p className="rec-muted">كل بند محسوب من توقع الطلب على مبيعاتك الفعلية. لما بيانات الصنف تكون قليلة، الثقة بتقل وبنقولك ده صراحة.</p>
+            {insights.length === 0 && <p className="rec-empty">مفيش حاجة محتاجة تدخّل دلوقتي.</p>}
+            <ul className="rec-cards">
+              {insights.map((i) => (
+                <InsightCard
+                  key={i.id}
+                  insight={i}
+                  busy={busyId === i.id}
+                  confirming={confirmId === i.id}
+                  onAct={act}
+                  onCancel={() => setConfirmId(null)}
+                  onSnooze={(x) => hide(x, aiApi.snoozeInsight)}
+                  onDismiss={(x) => hide(x, aiApi.dismissInsight)}
+                />
+              ))}
+            </ul>
+          </>
+        )}
+
+        {!loading && activeTab === 'reorder' && reorder && (
+          <BuyList
+            reorder={reorder}
+            unchecked={unchecked}
+            onToggle={toggleRow}
+            onSubmit={submitBuy}
+            onCancel={() => setConfirmBuy(false)}
+            confirming={confirmBuy}
+            busy={busyId === 'buy'}
           />
-        </>
-      )}
+        )}
 
-      {!loading && activeTab === 'dead' && dead && (
-        <>
-          <p className="rec-summary">
-            رأس مال محبوس: <strong>{money(dead.totalTiedCapital)}</strong>
-            {' · '}تكلفة تخزين سنوية تقديرية: <strong>{money(dead.estimatedHoldingCostPerYear)}</strong>
-          </p>
-          <RecTable
-            empty="لا توجد أصناف راكدة."
-            head={['الصنف', 'الكمية', 'رأس المال', 'أيام بلا بيع', 'الحالة']}
-            rows={dead.items.map((r) => [
-              variantName(r), r.stockQuantity, money(r.tiedCapital), r.daysSinceLastSale, r.tierLabel,
-            ])}
-          />
-        </>
-      )}
+        {!loading && activeTab === 'dead' && dead && <DeadStockList dead={dead} />}
+        {!loading && activeTab === 'anomalies' && anomalies && <AnomalyList anomalies={anomalies} />}
 
-      {!loading && activeTab === 'anomalies' && anomalies && (
-        <RecTable
-          empty="لا توجد عمليات غير معتادة."
-          head={['النوع', 'التفاصيل', 'الخطورة']}
-          rows={anomalies.anomalies.map((a) => [
-            a.title, a.description,
-            <span key="s" className={`rec-badge rec-badge--${a.severity}`}>{SEVERITY[a.severity] || a.severity}</span>,
-          ])}
-        />
-      )}
+        {activeTab === 'menu' && menu.status === 'ok' && <MenuEngineering menu={menu.data} onNavigate={onNavigate} />}
+        {activeTab === 'menu' && menu.status === 'error' && <p className="rec-error" role="alert">{menu.message}</p>}
+        {activeTab === 'menu' && (menu.status === 'idle' || menu.status === 'loading') && <p className="rec-muted">جارٍ التحميل...</p>}
 
-      {loading && <p className="rec-summary">جارٍ التحميل...</p>}
+        {loading && <p className="rec-muted">جارٍ التحميل...</p>}
+      </div>
     </section>
-  );
-}
-
-function RecTable({ head, rows, empty }) {
-  if (!rows.length) return <p className="rec-empty">{empty}</p>;
-  return (
-    <div className="rec-table-wrap">
-      <table className="rec-table">
-        <thead><tr>{head.map((h) => <th key={h}>{h}</th>)}</tr></thead>
-        <tbody>
-          {rows.map((cells, i) => (
-            <tr key={i}>{cells.map((c, j) => <td key={j}>{c}</td>)}</tr>
-          ))}
-        </tbody>
-      </table>
-    </div>
   );
 }
 

@@ -160,8 +160,12 @@ function foodCost(ctx) {
   return out;
 }
 
-// Kasavana-Smith menu engineering: popularity (share vs 70% of an equal split) x unit margin (vs the sales-weighted average).
-function menuEngineering(ctx) {
+const MENU_MIN_ITEMS = 6; // fewer costed dishes than this and "average" means nothing
+const MENU_MIN_UNITS = 30;
+
+// Kasavana-Smith classification: popularity (units vs 70% of an equal split) x unit margin (vs the sales-weighted average).
+// Returns { ready: false, items, units } when there is too little costed data to judge, so the screen can say how far off it is.
+function classifyMenu(ctx) {
   const recipes = recipeCosts(ctx);
   const items = [];
   for (const [variantId, m] of ctx.models) {
@@ -173,29 +177,41 @@ function menuEngineering(ctx) {
     items.push({ v, m, margin: v.selling_price - cost });
   }
   const totalUnits = items.reduce((s, i) => s + i.m.units, 0);
-  if (items.length < 6 || totalUnits < 30) return [];
+  if (items.length < MENU_MIN_ITEMS || totalUnits < MENU_MIN_UNITS) return { ready: false, items: items.length, units: totalUnits };
   const popular = (0.7 * totalUnits) / items.length;
   const avgMargin = items.reduce((s, i) => s + i.m.units * i.margin, 0) / totalUnits;
-  const confidence = Math.min(1, totalUnits / 100);
-  const out = [];
-  for (const i of items) {
+  const classified = items.map((i) => {
     const isPop = i.m.units >= popular;
     const highMargin = i.margin >= avgMargin;
+    return { ...i, cls: isPop ? (highMargin ? 'star' : 'plowhorse') : (highMargin ? 'puzzle' : 'dog') };
+  });
+  return { ready: true, items: classified, popular, avgMargin, confidence: Math.min(1, totalUnits / 100) };
+}
+
+// The price a popular, thin-margin dish could move to: closes the gap to the average margin, capped at +8%.
+const plowhorsePrice = (i, avgMargin) => roundUpHalf(i.v.selling_price + Math.min(avgMargin - i.margin, i.v.selling_price * 0.08));
+
+function menuEngineering(ctx) {
+  const menu = classifyMenu(ctx);
+  if (!menu.ready) return [];
+  const { popular, avgMargin, confidence } = menu;
+  const out = [];
+  for (const i of menu.items) {
     const monthly = (i.m.units * 30) / WINDOW_DAYS;
     const base = { sector: SECTOR, kind: 'menu_engineering', confidence, data: { variantId: i.v.variant_id, units: i.m.units, margin: fmt(i.margin), avgMargin: fmt(avgMargin) } };
-    if (isPop && !highMargin) {
-      const target = roundUpHalf(i.v.selling_price + Math.min(avgMargin - i.margin, i.v.selling_price * 0.08));
+    if (i.cls === 'plowhorse') {
+      const target = plowhorsePrice(i, avgMargin);
       const gain = priceGain(monthly, i.margin, target - i.v.selling_price);
       if (gain <= 0) continue;
       out.push({ ...base, id: `menu:horse:${i.v.variant_id}`, severity: 'info', title: `${label(i.v)}: مطلوب جدًا بس هامشه ضعيف`,
         why: `من الأكتر مبيعًا (${i.m.units} وحدة) لكن هامشه ${fmt(i.margin)} تحت المتوسط ${fmt(avgMargin)}. رفع السعر لـ ${fmt(target)} (سقف +8%) بافتراض فقد ${VOLUME_LOSS * 100}% من الطلب بيزود الربح الشهري حوالي ${Math.round(gain)}.`,
         impactEGP: gain, action: { page: 'products', label: 'عدّل السعر' }, data: { ...base.data, class: 'plowhorse', suggestedPrice: fmt(target) } });
-    } else if (!isPop && highMargin) {
+    } else if (i.cls === 'puzzle') {
       const gain = (popular - i.m.units) * i.margin * (30 / WINDOW_DAYS);
       out.push({ ...base, id: `menu:puzzle:${i.v.variant_id}`, severity: 'info', title: `${label(i.v)}: ربحه عالي بس مش بيتباع`,
         why: `هامشه ${fmt(i.margin)} أعلى من المتوسط لكن اتباع ${i.m.units} وحدة بس. حطّه في أول المنيو أو اقترحه على الكاشير؛ لو وصل لحد الأصناف المطلوبة (~${Math.round(popular)}) هيضيف حوالي ${Math.round(gain)} شهريًا.`,
         impactEGP: gain, action: { page: 'products', label: 'افتح الأصناف' }, data: { ...base.data, class: 'puzzle' } });
-    } else if (!isPop && !highMargin) {
+    } else if (i.cls === 'dog') {
       out.push({ ...base, id: `menu:dog:${i.v.variant_id}`, severity: 'info', title: `${label(i.v)}: ضعيف في الطلب والربح`,
         why: `اتباع ${i.m.units} وحدة بهامش ${fmt(i.margin)} (المتوسط ${fmt(avgMargin)}). فكّر في شطبه من المنيو أو إعادة تسعيره وتقليل تكلفته.`,
         impactEGP: i.margin * monthly, action: { page: 'products', label: 'افتح الأصناف' }, data: { ...base.data, class: 'dog' } });
@@ -210,4 +226,4 @@ class RestaurantPack extends SectorPack {
   detectors() { return [rush, prepTime, foodCost, menuEngineering]; }
 }
 
-module.exports = { RestaurantPack };
+module.exports = { RestaurantPack, classifyMenu, plowhorsePrice };

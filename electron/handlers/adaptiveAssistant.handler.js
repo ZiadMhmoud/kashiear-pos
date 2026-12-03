@@ -13,6 +13,8 @@ const LegalIntelligenceEngine = require('../services/intelligence/LegalIntellige
 const { InsightEngine } = require('../services/intelligence/insights/InsightEngine');
 const { OwnerDigest } = require('../services/intelligence/insights/OwnerDigest');
 const { db } = require('../database/db');
+const recommendationsService = require('../services/recommendations.service');
+const menuEngineeringService = require('../services/menuEngineering.service');
 
 const supplierAnomalyGuard = new SupplierAnomalyGuard();
 const adaptivePosAutoFill = new AdaptivePosAutoFill();
@@ -143,8 +145,17 @@ function registerAdaptiveAssistantHandlers() {
    */
   safeHandle('insights:getSmartInsights', (event, payload) => {
     const { sectorKey, limit } = payload || {};
-    return insightEngine.run(String(sectorKey || ''), { limit: Math.min(100, Math.max(1, Number(limit) || 30)) });
+    return insightEngine.run(String(sectorKey || ''), {
+      limit: Math.min(100, Math.max(1, Number(limit) || 30)),
+      exclude: recommendationsService.hiddenInsightIds(),
+    });
   });
+
+  // What the owner does with a card, and the monthly saving figure.
+  safeHandle('insights:dismissInsight', (event, payload) => recommendationsService.dismissInsight(payload));
+  safeHandle('insights:snoozeInsight', (event, payload) => recommendationsService.snoozeInsight(payload));
+  safeHandle('insights:getMonthlySavings', () => recommendationsService.getMonthlySavings());
+  safeHandle('insights:getMenuEngineering', () => menuEngineeringService.getMenuEngineering());
 
   /**
    * Morning summary text for the owner (the owner sends it from a wa.me link)

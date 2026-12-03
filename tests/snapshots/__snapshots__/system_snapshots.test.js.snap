@@ -208,6 +208,7 @@ exports[`System Snapshot Tests (اختبارات اللقطات والقوالب
   "dining_tables",
   "einvoice_documents",
   "grocery_speed_keys",
+  "insight_actions",
   "inventory_count_items",
   "inventory_counts",
   "inventory_movements",
@@ -276,5 +277,6 @@ exports[`System Snapshot Tests (اختبارات اللقطات والقوالب
   "users",
   "warehouse_stock",
   "warehouses",
+  "waste_log",
 ]
 `;

@@ -108,7 +108,7 @@ function getPermissionForChannel(channel, args = []) {
   if (resource === 'ai') {
     if (action === 'saveSettings') return 'settings.manage';
     if (action === 'getSettings') return 'settings.view';
-    if (action === 'createPurchaseDraft') return 'purchases.manage';
+    if (action === 'createPurchaseDraft' || action === 'createPurchaseDrafts') return 'purchases.manage';
     // The agent checks each tool's own permission (e.g. purchases.manage) before it runs one.
     if (/^(confirm|discard)AgentProposal$/.test(action)) return 'ai.view';
     return `ai.${isReadAction(action) ? 'view' : 'manage'}`;
@@ -217,6 +217,8 @@ function getPermissionForChannel(channel, args = []) {
   }
   if (resource === 'commissions') return `commissions.${isReadAction(action) ? 'view' : 'manage'}`;
   if (resource === 'reports') return action.toLowerCase().includes('export') ? 'reports.export' : 'reports.view';
+  // Dismissing or snoozing a recommendation only hides a card; placing orders has its own check (ai:createPurchaseDrafts).
+  if (resource === 'insights') return 'reports.view';
   if (resource === 'suppliers' || resource === 'purchases') {
     return `${resource}.${isReadAction(action) ? 'view' : 'manage'}`;
   }

@@ -2077,6 +2077,43 @@ CREATE TABLE IF NOT EXISTS recipe_items (
 );
 CREATE INDEX IF NOT EXISTS idx_recipe_items_ingredient ON recipe_items(ingredient_variant_id);
 
+-- Waste log (keep in sync with migrations/wasteLog.js).
+CREATE TABLE IF NOT EXISTS waste_log (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    variant_id INTEGER NOT NULL,
+    warehouse_id INTEGER NOT NULL,
+    quantity REAL NOT NULL CHECK(quantity > 0),
+    unit_cost REAL NOT NULL DEFAULT 0 CHECK(unit_cost >= 0),
+    reason TEXT NOT NULL CHECK(reason IN ('spoiled', 'expired', 'prep_error', 'dropped', 'returned', 'staff_meal', 'other')),
+    notes TEXT,
+    user_id INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (variant_id) REFERENCES product_variants(id) ON DELETE CASCADE,
+    FOREIGN KEY (warehouse_id) REFERENCES warehouses(id),
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_waste_log_created ON waste_log(created_at);
+CREATE INDEX IF NOT EXISTS idx_waste_log_variant ON waste_log(variant_id);
+
+-- Owner's choices on smart recommendations (keep in sync with migrations/recommendations.js).
+CREATE TABLE IF NOT EXISTS insight_actions (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    insight_id TEXT NOT NULL,
+    kind TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL CHECK(action IN ('dismissed', 'snoozed', 'acted')),
+    snooze_until DATETIME,
+    impact_egp REAL NOT NULL DEFAULT 0 CHECK(impact_egp >= 0),
+    saved_egp REAL NOT NULL DEFAULT 0 CHECK(saved_egp >= 0),
+    saving_type TEXT CHECK(saving_type IS NULL OR saving_type IN ('stockout', 'dead_stock')),
+    ref_type TEXT,
+    ref_id INTEGER,
+    user_id INTEGER,
+    created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE SET NULL
+);
+CREATE INDEX IF NOT EXISTS idx_insight_actions_insight ON insight_actions(insight_id, created_at);
+CREATE INDEX IF NOT EXISTS idx_insight_actions_created ON insight_actions(action, created_at);
+
 -- طابور الفاتورة الإلكترونية (مصلحة الضرائب المصرية)
 CREATE TABLE IF NOT EXISTS einvoice_documents (
     id INTEGER PRIMARY KEY AUTOINCREMENT,

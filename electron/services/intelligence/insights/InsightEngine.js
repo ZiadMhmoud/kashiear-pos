@@ -35,7 +35,8 @@ class InsightEngine {
     this.#common = common;
   }
 
-  run(sectorKey, { limit = 30 } = {}) {
+  // exclude: ids the owner dismissed or snoozed; they are dropped before the limit so the list stays full.
+  run(sectorKey, { limit = 30, exclude = [] } = {}) {
     const pack = this.#packs.get(sectorKey);
     if (!this.#db) return { sector: sectorKey, supported: false, insights: [], summary: { count: 0, totalImpactEGP: 0, failedDetectors: 0 } };
 
@@ -46,7 +47,7 @@ class InsightEngine {
     const found = results.flatMap((r) => r.insights);
     const failed = results.reduce((s, r) => s + r.failed, 0);
 
-    const seen = new Set();
+    const seen = new Set(exclude);
     const perKind = {};
     const insights = found
       .sort((a, b) => priorityOf(b) - priorityOf(a))

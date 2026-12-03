@@ -6,6 +6,8 @@ const aiRepo = require('../../repositories/ai.repository');
 // -------------------------------------------------------------
 // 8. إنشاء مسودة أمر شراء فوري من الاقتراحات (1-Click PO Creation)
 // -------------------------------------------------------------
+let draftSeq = 0; // keeps two drafts made in the same millisecond (one per supplier) from sharing a number
+
 function createPurchaseDraftFromSuggestions(suggestedItems = [], supplierId = null, notes = 'تم التوليد تلقائياً بناءً على اقتراحات الذكاء الاصطناعي') {
   if (!suggestedItems || suggestedItems.length === 0) {
     throw new Error('يرجى تحديد الأصناف المطلوبة لإنشاء أمر الشراء');
@@ -21,7 +23,8 @@ function createPurchaseDraftFromSuggestions(suggestedItems = [], supplierId = nu
     }
 
     const totalAmount = suggestedItems.reduce((sum, item) => sum + (Number(item.suggestedQuantity || 1) * Number(item.unitPurchasePrice || item.purchasePrice || 0)), 0);
-    const invoiceNumber = `PO-AI-${Date.now().toString().slice(-6)}`;
+    draftSeq = (draftSeq + 1) % 100;
+    const invoiceNumber = `PO-AI-${Date.now().toString().slice(-6)}${String(draftSeq).padStart(2, '0')}`;
 
     const res = aiRepo.insertPurchaseDraft(targetSupplierId, invoiceNumber, totalAmount, notes);
 

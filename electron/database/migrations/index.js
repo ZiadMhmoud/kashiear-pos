@@ -58,6 +58,8 @@ const { ensureSalesLedgerGuards, backfillSaleItemCosts } = require('./salesLedge
 const { ensureKitchenLedger } = require('./kitchenLedger');
 const { ensureDiningTables, allowSplitPayments, allowVoidedItems } = require('./diningTables');
 const { ensureRecipes } = require('./recipes');
+const { ensureWasteLog } = require('./wasteLog');
+const { ensureRecommendations } = require('./recommendations');
 const { ensureEInvoice } = require('./einvoice');
 const { ensurePrivacyConsent } = require('./privacy');
 const { ensureProductLedger } = require('./productLedger');
@@ -545,3 +547,5 @@ function runAllMigrations(dbInstance = db) {
 }
 
 module.exports = { runAllMigrations, findLegacySchemaDrift, repairLegacySchemaDrift };
+  ensureWasteLog(dbInstance);
+  ensureRecommendations(dbInstance);

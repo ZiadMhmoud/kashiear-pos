@@ -31,7 +31,7 @@ function stockoutRisk(ctx, sector) {
       why: `بيتباع حوالي ${fmt(m.base)} في اليوم${trendNote}، والتوريد بياخد ~${LEAD_DAYS} أيام.${m.abc === 'A' ? ' الصنف من الأصناف الأعلى مبيعًا.' : ''} اطلب حوالي ${qty} لتغطية ${TARGET_COVER_DAYS} يوم.`,
       impactEGP: Math.max(lostUnits, m.base) * margin,
       confidence: m.confidence,
-      action: { page: 'suppliers', label: 'اطلب من المورد' },
+      action: { page: 'suppliers', label: 'اعمل أمر شراء', kind: 'createPurchase', payload: { items: [{ variantId: v.variant_id, quantity: qty }] } },
       data: { variantId: v.variant_id, stock: v.stock, dailyDemand: fmt(m.base), coverDays: Number.isFinite(cover) ? fmt(cover) : null, suggestedQty: qty, abc: m.abc },
     });
   }

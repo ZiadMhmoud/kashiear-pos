@@ -115,11 +115,57 @@ function cashFlow(ctx) {
   }];
 }
 
+const PRICE_RISE_MIN_PCT = 5; // smaller moves are noise, not a reason to interrupt the owner
+const PRICE_RISE_WARNING_PCT = 15;
+const PRICE_WINDOW_DAYS = 120; // an old rise the owner already lived with is not news
+
+// A supplier whose last invoice for an item is dearer than their previous one. Cost of it = the extra per unit
+// times the units we expect to buy in a month (from our own sales), so an item we barely sell stays quiet.
+function supplierPriceRise(ctx) {
+  const rows = ctx.db.prepare(`
+    WITH price_rise AS (
+      SELECT pi.variant_id, p.supplier_id, pi.purchase_price AS price,
+             ROW_NUMBER() OVER (PARTITION BY pi.variant_id, p.supplier_id ORDER BY p.created_at DESC, p.id DESC) AS rn
+      FROM purchase_items pi JOIN purchases p ON p.id = pi.purchase_id
+      WHERE pi.variant_id IS NOT NULL AND pi.purchase_price > 0 AND date(p.created_at, 'localtime') >= ?
+    )
+    SELECT a.variant_id, a.supplier_id, a.price AS last_price, b.price AS previous_price, s.name AS supplier_name
+    FROM price_rise a
+    JOIN price_rise b ON b.variant_id = a.variant_id AND b.supplier_id = a.supplier_id AND b.rn = 2
+    JOIN suppliers s ON s.id = a.supplier_id
+    WHERE a.rn = 1
+  `).all(dayKey(addDays(ctx.now, -PRICE_WINDOW_DAYS)));
+
+  const out = [];
+  for (const r of rows) {
+    const pct = ((r.last_price - r.previous_price) / r.previous_price) * 100;
+    if (pct < PRICE_RISE_MIN_PCT) continue;
+    const v = ctx.catalogById.get(r.variant_id);
+    const m = ctx.models.get(r.variant_id);
+    if (!v || !m || !(m.base > 0)) continue;
+    const monthlyUnits = m.base * 30;
+    const name = [v.product_name, v.size, v.color].filter(Boolean).join(' - ');
+    out.push({
+      id: `price-rise:${r.variant_id}:${r.supplier_id}`,
+      sector: SECTOR,
+      kind: 'supplier_price_rise',
+      severity: pct >= PRICE_RISE_WARNING_PCT ? 'warning' : 'info',
+      title: `سعر ${name} زاد ${fmt(pct)}% عند ${r.supplier_name}`,
+      why: `آخر فاتورة بـ ${fmt(r.last_price)} بعد ما كانت ${fmt(r.previous_price)}. بتشتري حوالي ${fmt(monthlyUnits)} وحدة في الشهر، فالزيادة بتكلفك تقريبًا ${money((r.last_price - r.previous_price) * monthlyUnits)} شهريًا. قارن بمورد تاني قبل الطلب الجاي.`,
+      impactEGP: (r.last_price - r.previous_price) * monthlyUnits,
+      confidence: 0.85, // the prices are on invoices we recorded; the monthly volume is the estimate
+      action: { page: 'suppliers', label: 'قارن الموردين' },
+      data: { variantId: r.variant_id, supplierId: r.supplier_id, previousPrice: fmt(r.previous_price), lastPrice: fmt(r.last_price), changePct: fmt(pct) },
+    });
+  }
+  return out;
+}
+
 // Applies to every sector: the engine runs it after the sector's own pack.
 class CommonPack extends SectorPack {
   get sector() { return SECTOR; }
 
-  detectors() { return [salesAnomaly, discountAnomaly, cashFlow]; }
+  detectors() { return [salesAnomaly, discountAnomaly, cashFlow, supplierPriceRise]; }
 }
 
 module.exports = { CommonPack };

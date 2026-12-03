@@ -1,6 +1,18 @@
 // One shape for every smart suggestion in every sector, so the UI renders them all the same way.
 const SEVERITIES = ['critical', 'warning', 'info'];
 const SEVERITY_WEIGHT = { critical: 3, warning: 2, info: 1 };
+// An action with a kind does something on its own (the screen calls the matching handler); without one it only opens a page.
+const ACTION_KINDS = ['createPurchase'];
+
+function normalizeAction(a) {
+  const out = { page: String(a.page), label: String(a.label) };
+  if (a.kind) {
+    if (!ACTION_KINDS.includes(a.kind)) throw new Error(`bad action kind: ${a.kind}`);
+    out.kind = a.kind;
+    out.payload = a.payload || {};
+  }
+  return out;
+}
 
 function makeInsight(raw) {
   const i = raw || {};
@@ -20,7 +32,7 @@ function makeInsight(raw) {
     why: String(i.why),
     impactEGP: Math.round(impact),
     confidence: Number(confidence.toFixed(2)),
-    action: i.action ? { page: String(i.action.page), label: String(i.action.label) } : null,
+    action: i.action ? normalizeAction(i.action) : null,
     data: i.data || {},
   };
 }

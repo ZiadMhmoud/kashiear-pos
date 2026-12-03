@@ -1,5 +1,6 @@
 // Stockout forecasts, reorder quantities, pricing suggestions and dead-stock analysis.
 const aiRepo = require('../../repositories/ai.repository');
+const { priceChangeOf } = require('./priceChange');
 
 // -------------------------------------------------------------
 // 1. توقع الأصناف التي ستنفد (Stockout Forecasting & Depletion)
@@ -139,6 +140,8 @@ function suggestPurchaseQuantities(options = {}) {
         supplierId: lastSupplier?.supplier_id || null,
         supplierName: lastSupplier?.supplier_name || 'غير محدد (مورد عام)',
         supplierPhone: lastSupplier?.supplier_phone || '',
+        // Did this supplier raise (or cut) the price since their previous invoice for the item? null = not enough history.
+        priceChange: priceChangeOf(aiRepo.getRecentPurchasePrices(item.variantId, lastSupplier?.supplier_id || null)),
       });
     }
   }

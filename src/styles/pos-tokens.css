@@ -39,7 +39,8 @@
 .crm-ds,
 .crm-modal-backdrop,
 .crm-drawer-overlay,
-.legal-ds {
+.legal-ds,
+.rec-page {
   /* ---- Palette (internal to this file) --------------------------------- */
   --ds-slate-0:   #FFFFFF;
   --ds-slate-50:  #F8FAFC;
@@ -184,7 +185,8 @@
 [data-theme="dark"] .roles-page,
 [data-theme="dark"] .prf-page,
 [data-theme="dark"] .prf-overlay,
-[data-theme="dark"] .crm-ds {
+[data-theme="dark"] .crm-ds,
+[data-theme="dark"] .rec-page {
   --color-bg:            var(--ds-slate-900);
   --color-surface:       var(--ds-slate-800);
   --color-surface-muted: var(--ds-slate-700);
@@ -203,7 +205,54 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pos-page-wrapper, .inv-page, .rep-page, .err-screen, .kds-page, .prd-page, .roles-page, .prf-page, .prf-overlay, .crm-ds, .crm-modal-backdrop, .crm-drawer-overlay { --duration-fast: 0ms; --duration-base: 0ms; }
+  .pos-page-wrapper, .inv-page, .rep-page, .err-screen, .kds-page, .prd-page, .roles-page, .prf-page, .prf-overlay, .crm-ds, .crm-modal-backdrop, .crm-drawer-overlay, .rec-page { --duration-fast: 0ms; --duration-base: 0ms; }
+}
+
+/* --------------------------------------------------------------------------
+   Smart recommendations (.rec-page): white fading into peach, frosted glass
+   cards. Red (--color-danger) is only for "act now": urgent badge, the one
+   urgent action, the biggest risks in a chart. Everything else stays peach.
+   -------------------------------------------------------------------------- */
+.rec-page {
+  --ds-peach-0:   #FFFFFF;
+  --ds-peach-50:  #FFFAF5;
+  --ds-peach-100: #FFF1E4;
+  --ds-peach-200: #FBE3CF;
+  --ds-peach-300: #F4CFAE;
+  --ds-peach-400: #FFC59A;
+  --ds-peach-500: #FFA970;
+  --ds-peach-600: #8A6A52;
+  --ds-peach-900: #2A1D14;
+
+  --color-bg:            var(--ds-peach-50);
+  --color-surface:       var(--ds-peach-0);
+  --color-surface-muted: var(--ds-peach-100);
+  --color-border:        var(--ds-peach-200);
+  --color-border-strong: var(--ds-peach-300);
+  --color-text:          var(--ds-peach-900);
+  --color-text-muted:    var(--ds-peach-600);
+  --color-focus-ring:    var(--ds-peach-500);
+
+  --radius-xl: 22px;
+  --radius-2xl: 28px;
+  --rec-glass:        rgb(255 255 255 / 0.74);
+  --rec-glass-border: rgb(255 255 255 / 0.95);
+  --rec-shadow: 0 10px 32px rgb(138 106 82 / 0.12), 0 1px 2px rgb(138 106 82 / 0.08);
+  --rec-shadow-warm: 0 14px 36px rgb(242 149 94 / 0.18), 0 1px 2px rgb(138 106 82 / 0.08);
+  --rec-peach-btn: linear-gradient(180deg, var(--ds-peach-400), var(--ds-peach-500));
+  --rec-hero: linear-gradient(135deg, var(--ds-peach-200) 0%, var(--ds-peach-100) 60%, var(--ds-peach-0) 100%);
+  --rec-segment-bg: rgb(138 106 82 / 0.12);
+  --rec-segment-shadow: 0 3px 10px rgb(138 106 82 / 0.18);
+}
+
+[data-theme="dark"] .rec-page {
+  --rec-glass:        rgb(30 41 59 / 0.72);
+  --rec-glass-border: rgb(255 255 255 / 0.08);
+  --rec-shadow: 0 10px 32px rgb(0 0 0 / 0.35);
+  --rec-shadow-warm: 0 14px 36px rgb(0 0 0 / 0.4);
+  --rec-hero: linear-gradient(135deg, var(--ds-slate-700), var(--ds-slate-800));
+  --rec-segment-bg: rgb(255 255 255 / 0.08);
+  --rec-segment-shadow: 0 3px 10px rgb(0 0 0 / 0.35);
 }
 
 /* --------------------------------------------------------------------------

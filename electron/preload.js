@@ -839,6 +839,11 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   evaluateGymPeakHours: (payload) => ipcRenderer.invoke('gymIntelligence:evaluatePeakHours', payload),
   calculateLegalDeadlines: (payload) => ipcRenderer.invoke('legalIntelligence:calculateStatutoryDeadlines', payload),
   evaluateLegalCaseProfitability: (payload) => ipcRenderer.invoke('legalIntelligence:evaluateCaseProfitability', payload),
+  dismissInsight: (payload) => ipcRenderer.invoke('insights:dismissInsight', payload),
+  snoozeInsight: (payload) => ipcRenderer.invoke('insights:snoozeInsight', payload),
+  getMonthlySavings: () => ipcRenderer.invoke('insights:getMonthlySavings'),
+  getMenuEngineering: () => ipcRenderer.invoke('insights:getMenuEngineering'),
+  createPurchaseDrafts: (payload) => ipcRenderer.invoke('ai:createPurchaseDrafts', payload),
   getFirmCriticalLegalDeadlines: (payload) => ipcRenderer.invoke('legalIntelligence:getFirmCriticalDeadlines', payload),
 
   // Onboarding Wizard APIs
