@@ -5,10 +5,15 @@ const { makeInsight } = require('../../electron/services/intelligence/insights/i
 const base = { id: 'a', sector: 's', kind: 'k', severity: 'info', title: 't', why: 'w', impactEGP: 1, confidence: 0.5 };
 
 describe('recommendation channels', () => {
-  test('reading insights, the saving figure, dismissing and snoozing need the reports view', () => {
-    for (const channel of ['insights:getSmartInsights', 'insights:getMonthlySavings', 'insights:dismissInsight', 'insights:snoozeInsight']) {
+  test('reading insights, the saving, menu, forecast, branch and digest views, dismissing and snoozing need the reports view', () => {
+    for (const channel of ['insights:getSmartInsights', 'insights:getMonthlySavings', 'insights:dismissInsight', 'insights:snoozeInsight',
+      'insights:getMenuEngineering', 'insights:getWeeklyForecast', 'insights:getBranchComparison', 'insights:getOwnerDigest', 'insights:getDigestSettings']) {
       expect(getPermissionForChannel(channel)).toBe('reports.view');
     }
+  });
+
+  test('changing when the morning digest arrives is a standing setting, so it needs settings.manage', () => {
+    expect(getPermissionForChannel('insights:setDigestSettings')).toBe('settings.manage');
   });
 
   test('placing orders from the screen needs the purchases permission, like the old single draft', () => {

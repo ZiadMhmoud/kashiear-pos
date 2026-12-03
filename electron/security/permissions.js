@@ -218,7 +218,7 @@ function getPermissionForChannel(channel, args = []) {
   if (resource === 'commissions') return `commissions.${isReadAction(action) ? 'view' : 'manage'}`;
   if (resource === 'reports') return action.toLowerCase().includes('export') ? 'reports.export' : 'reports.view';
   // Dismissing or snoozing a recommendation only hides a card; placing orders has its own check (ai:createPurchaseDrafts).
-  if (resource === 'insights') return 'reports.view';
+  if (resource === 'insights') return action === 'setDigestSettings' ? 'settings.manage' : 'reports.view';
   if (resource === 'suppliers' || resource === 'purchases') {
     return `${resource}.${isReadAction(action) ? 'view' : 'manage'}`;
   }

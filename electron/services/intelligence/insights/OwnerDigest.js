@@ -11,8 +11,11 @@ class OwnerDigest {
   #db;
   #engine;
   #now;
+  #exclude;
 
-  constructor({ db, engine, now = () => new Date() }) {
+  // exclude: returns the ids the owner dismissed or snoozed, so the digest never repeats a card they already hid.
+  constructor({ db, engine, now = () => new Date(), exclude = () => [] }) {
+    this.#exclude = exclude;
     this.#db = db;
     this.#engine = engine;
     this.#now = now;
@@ -42,7 +45,7 @@ class OwnerDigest {
       lines.push('• مفيش مبيعات متسجلة امبارح.');
     }
 
-    const result = this.#engine.run(sectorKey, { limit: 30 });
+    const result = this.#engine.run(sectorKey, { limit: 30, exclude: this.#exclude() });
     const pick = result.insights.slice(0, top);
     if (pick.length) {
       lines.push('', '*أهم حاجات النهارده:*');

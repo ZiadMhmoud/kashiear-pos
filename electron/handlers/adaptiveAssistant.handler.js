@@ -15,6 +15,9 @@ const { OwnerDigest } = require('../services/intelligence/insights/OwnerDigest')
 const { db } = require('../database/db');
 const recommendationsService = require('../services/recommendations.service');
 const menuEngineeringService = require('../services/menuEngineering.service');
+const weeklyForecastService = require('../services/weeklyForecast.service');
+const branchComparisonService = require('../services/branchComparison.service');
+const morningDigestService = require('../services/morningDigest.service');
 
 const supplierAnomalyGuard = new SupplierAnomalyGuard();
 const adaptivePosAutoFill = new AdaptivePosAutoFill();
@@ -26,7 +29,7 @@ const cashFlowRunwayPredictor = new CashFlowRunwayPredictor();
 const gymIntelligenceEngine = new GymIntelligenceEngine();
 const legalIntelligenceEngine = new LegalIntelligenceEngine();
 const insightEngine = new InsightEngine();
-const ownerDigest = new OwnerDigest({ db, engine: insightEngine });
+const ownerDigest = new OwnerDigest({ db, engine: insightEngine, exclude: () => recommendationsService.hiddenInsightIds() });
 
 function registerAdaptiveAssistantHandlers() {
   /**
@@ -156,6 +159,10 @@ function registerAdaptiveAssistantHandlers() {
   safeHandle('insights:snoozeInsight', (event, payload) => recommendationsService.snoozeInsight(payload));
   safeHandle('insights:getMonthlySavings', () => recommendationsService.getMonthlySavings());
   safeHandle('insights:getMenuEngineering', () => menuEngineeringService.getMenuEngineering());
+  safeHandle('insights:getWeeklyForecast', (event, payload) => weeklyForecastService.getWeeklyForecast({ withCrew: payload?.sectorKey === 'cafe_restaurant' }));
+  safeHandle('insights:getBranchComparison', () => branchComparisonService.getBranchComparison());
+  safeHandle('insights:getDigestSettings', () => morningDigestService.getDigestSettings());
+  safeHandle('insights:setDigestSettings', (event, payload) => morningDigestService.setDigestSettings(payload));
 
   /**
    * Morning summary text for the owner (the owner sends it from a wa.me link)

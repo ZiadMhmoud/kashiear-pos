@@ -12,6 +12,10 @@ vi.mock('../../src/api/ai.js', () => ({
   getSmartInsights: vi.fn(),
   getMonthlySavings: vi.fn(),
   getMenuEngineering: vi.fn(),
+  getWeeklyForecast: vi.fn(),
+  getBranchComparison: vi.fn(),
+  getDigestSettings: vi.fn(),
+  setDigestSettings: vi.fn(),
   getOwnerDigest: vi.fn(),
   dismissInsight: vi.fn(),
   snoozeInsight: vi.fn(),
@@ -52,7 +56,12 @@ const menuView = {
   },
 };
 
-function setup({ insights = [beef, cash], sectorKey = 'cafe_restaurant', reorderData = reorder, savings = { month: '2026-12', total: 450, parts: [{ key: 'waste', value: 300 }, { key: 'stockout', value: 150 }], previousTotal: 300, changePct: 50, estimate: true } } = {}) {
+function setup({ insights = [beef, cash], sectorKey = 'cafe_restaurant', reorderData = reorder, forecast = null, branchView = null, digest = null, savings = { month: '2026-12', total: 450, parts: [{ key: 'waste', value: 300 }, { key: 'stockout', value: 150 }], previousTotal: 300, changePct: 50, estimate: true } } = {}) {
+  // a side panel's data is optional: null means that call is refused, as it is for anyone but the owner
+  const answer = (mock, value) => (value ? mock.mockResolvedValue(value) : mock.mockRejectedValue(new Error('غير مصرح')));
+  answer(aiApi.getWeeklyForecast, forecast);
+  answer(aiApi.getBranchComparison, branchView);
+  answer(aiApi.getDigestSettings, digest);
   aiApi.getPurchaseSuggestions.mockResolvedValue(reorderData);
   aiApi.getDeadStockReport.mockResolvedValue({ totalDeadVariants: 0, totalTiedCapital: 0, estimatedHoldingCostPerYear: 0, items: [] });
   aiApi.getSalesAnomalies.mockResolvedValue({ anomaliesCount: 0, anomalies: [] });
@@ -192,6 +201,7 @@ describe('RecommendationsPage', () => {
     expect(screen.getAllByRole('tab')).toHaveLength(4);
     expect(screen.queryByRole('tab', { name: /هندسة المنيو/ })).not.toBeInTheDocument();
     expect(aiApi.getMenuEngineering).not.toHaveBeenCalled();
+    expect(aiApi.getWeeklyForecast).not.toHaveBeenCalled(); // the forecast is a restaurant panel
   });
 
   test('the menu tab loads only when opened and shows each group with a suggested price for the plowhorse', async () => {
@@ -254,5 +264,114 @@ describe('RecommendationsPage', () => {
     const drop = screen.getByText(/↓.*عن آخر شراء/);
     expect(drop).not.toHaveClass('rec-chip--rise');
     expect(screen.getAllByText(/عن آخر شراء/)).toHaveLength(2); // the 0.4% move gets no chip
+  });
+  const week = {
+    ready: true, weekTotal: 21000, typicalCrew: 3, confidence: 0.9, peak: { days: ['الجمعة', 'السبت'], liftPct: 35 },
+    days: [
+      { date: '2026-12-03', weekday: 'الخميس', expectedOrders: 200, expectedRevenue: 2500, lastWeekRevenue: 2000, level: 'normal', suggestedStaff: 3 },
+      { date: '2026-12-04', weekday: 'الجمعة', expectedOrders: 340, expectedRevenue: 5000, lastWeekRevenue: 5000, level: 'busy', suggestedStaff: 5 },
+      { date: '2026-12-05', weekday: 'السبت', expectedOrders: 300, expectedRevenue: 4500, lastWeekRevenue: 4000, level: 'busy', suggestedStaff: 5 },
+      { date: '2026-12-06', weekday: 'الأحد', expectedOrders: 120, expectedRevenue: 1500, lastWeekRevenue: 0, level: 'slow', suggestedStaff: 2 },
+    ],
+  };
+  const branchView = {
+    ready: true, periodDays: 30, total: 4000,
+    branches: [
+      { id: 1, name: 'مدينة نصر', revenue: 1000, invoices: 20, avgTicket: 50, share: 25, wasteCost: 68, wastePct: 6.8, previousRevenue: 1500, changePct: -33.3 },
+      { id: 2, name: 'المعادي', revenue: 2000, invoices: 30, avgTicket: 67, share: 50, wasteCost: 62, wastePct: 3.1, previousRevenue: 0, changePct: null },
+      { id: 3, name: 'الشيخ زايد', revenue: 1000, invoices: 10, avgTicket: 100, share: 25, wasteCost: 24, wastePct: 2.4, previousRevenue: 900, changePct: 11 },
+      { id: null, name: 'غير محدد الفرع', revenue: 50, invoices: 1, avgTicket: 50, share: 1, wasteCost: 0, wastePct: 0, previousRevenue: 0, changePct: null },
+    ],
+  };
+  const digestOn = { enabled: true, hour: 8, lastSentOn: '2026-12-02' };
+
+  test('the side panels sit next to every tab, not inside one', async () => {
+    setup({ forecast: week, branchView, digest: digestOn });
+    expect(await screen.findByRole('region', { name: 'توقع الأسبوع الجاي' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'مقارنة الفروع' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'الملخص الصباحي' })).toBeInTheDocument();
+    fireEvent.click(screen.getByRole('tab', { name: /ماذا أشتري/ }));
+    expect(await screen.findByRole('checkbox', { name: 'لحمة' })).toBeInTheDocument();
+    expect(screen.getByRole('region', { name: 'توقع الأسبوع الجاي' })).toBeInTheDocument();
+  });
+
+  test('the forecast panel marks the busy days and explains the lift and the crew', async () => {
+    setup({ forecast: week, digest: digestOn });
+    const panel = await screen.findByRole('region', { name: 'توقع الأسبوع الجاي' });
+    expect(aiApi.getWeeklyForecast).toHaveBeenCalledWith({ sectorKey: 'cafe_restaurant' });
+    expect(panel.querySelectorAll('.rec-chart-bar.is-busy')).toHaveLength(2);
+    expect(within(panel).getByText('جمعة')).toBeInTheDocument();
+    expect(within(panel).getByText(/أعلى من متوسط الأسبوع بـ/)).toHaveTextContent('٣٥٪');
+    expect(within(panel).getByText(/٥ عمالة في الأيام دي مقابل ٢ في الأيام الهادية/)).toBeInTheDocument();
+  });
+
+  test('without enough history the forecast panel says how many selling days it needs', async () => {
+    setup({ forecast: { ready: false, activeDays: 5, needed: 14 } });
+    expect(await screen.findByText(/محتاج على الأقل ١٤ يوم/)).toBeInTheDocument();
+  });
+
+  test('no forecast panel outside restaurants, and its data is never requested there', async () => {
+    setup({ sectorKey: 'retail', forecast: week, digest: digestOn });
+    await screen.findByRole('region', { name: 'الملخص الصباحي' });
+    expect(screen.queryByRole('region', { name: 'توقع الأسبوع الجاي' })).not.toBeInTheDocument();
+    expect(aiApi.getWeeklyForecast).not.toHaveBeenCalled();
+  });
+
+  test('the branch panel shows waste as a share of sales and flags only the clearly worst branch', async () => {
+    setup({ branchView, digest: digestOn });
+    const panel = await screen.findByRole('region', { name: 'مقارنة الفروع' });
+    expect(within(panel).getByText('٦٫٨٪')).toHaveClass('is-high');
+    expect(within(panel).getByText('٣٫١٪')).not.toHaveClass('is-high');
+    expect(within(panel).queryByText('غير محدد الفرع')).not.toBeInTheDocument();
+    expect(within(panel).getByText(/أعلى من متوسط باقي الفروع/)).toBeInTheDocument();
+  });
+
+  test('similar waste shares flag nobody, and no logged waste says so', async () => {
+    const even = { ...branchView, branches: branchView.branches.map((b) => (b.id ? { ...b, wastePct: 3 } : b)) };
+    setup({ branchView: even });
+    const panel = await screen.findByRole('region', { name: 'مقارنة الفروع' });
+    expect(panel.querySelector('.is-high')).toBeNull();
+    expect(within(panel).getByText('نسب الهالك متقاربة بين الفروع.')).toBeInTheDocument();
+  });
+
+  test('a single branch (comparison not ready) leaves no branch panel', async () => {
+    setup({ branchView: { ready: false, branches: 1 }, digest: digestOn });
+    await screen.findByRole('region', { name: 'الملخص الصباحي' });
+    expect(screen.queryByRole('region', { name: 'مقارنة الفروع' })).not.toBeInTheDocument();
+  });
+
+  test('the digest panel shows its state and saves a change of switch and hour', async () => {
+    aiApi.setDigestSettings.mockImplementation(async (next) => ({ ...next, lastSentOn: '2026-12-02' }));
+    setup({ digest: digestOn });
+    const panel = await screen.findByRole('region', { name: 'الملخص الصباحي' });
+    expect(within(panel).getByRole('checkbox')).toBeChecked();
+    expect(within(panel).getByRole('combobox')).toHaveValue('8');
+    expect(within(panel).getByText(/آخر إشعار: ٢ ديسمبر/)).toBeInTheDocument();
+
+    fireEvent.change(within(panel).getByRole('combobox'), { target: { value: '10' } });
+    await waitFor(() => expect(aiApi.setDigestSettings).toHaveBeenLastCalledWith({ enabled: true, hour: 10 }));
+    await waitFor(() => expect(within(panel).getByRole('combobox')).toHaveValue('10'));
+
+    fireEvent.click(within(panel).getByRole('checkbox'));
+    await waitFor(() => expect(aiApi.setDigestSettings).toHaveBeenLastCalledWith({ enabled: false, hour: 10 }));
+    await waitFor(() => expect(within(panel).getByRole('combobox')).toBeDisabled()); // no hour to pick while it is off
+  });
+
+  test('a refused save shows the reason and keeps the previous setting', async () => {
+    aiApi.setDigestSettings.mockRejectedValue(new Error('غير مصرح'));
+    setup({ digest: digestOn });
+    const panel = await screen.findByRole('region', { name: 'الملخص الصباحي' });
+    fireEvent.click(within(panel).getByRole('checkbox'));
+    expect(await screen.findByRole('alert')).toHaveTextContent('غير مصرح');
+    expect(within(panel).getByRole('checkbox')).toBeChecked();
+  });
+
+  test('for anyone refused the owner numbers, the panels simply do not appear and the rest works', async () => {
+    setup();
+    expect(await screen.findByText('اللحمة هتخلص بعد يومين')).toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'توقع الأسبوع الجاي' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'مقارنة الفروع' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('region', { name: 'الملخص الصباحي' })).not.toBeInTheDocument();
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });

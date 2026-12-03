@@ -6,6 +6,9 @@ import InsightCard from '../components/recommendations/InsightCard.jsx';
 import BuyList from '../components/recommendations/BuyList.jsx';
 import OrderNotice from '../components/recommendations/OrderNotice.jsx';
 import MenuEngineering from '../components/recommendations/MenuEngineering.jsx';
+import ForecastPanel from '../components/recommendations/ForecastPanel.jsx';
+import BranchPanel from '../components/recommendations/BranchPanel.jsx';
+import DigestPanel from '../components/recommendations/DigestPanel.jsx';
 import { AnomalyList, DeadStockList } from '../components/recommendations/SimpleLists.jsx';
 import { count } from '../components/recommendations/format.js';
 import '../styles/recommendations.css';
@@ -32,6 +35,9 @@ function RecommendationsPage({ sectorKey = 'retail', onNavigate }) {
   const [unchecked, setUnchecked] = useState(() => new Set());
   const [confirmBuy, setConfirmBuy] = useState(false);
   const [menu, setMenu] = useState({ status: 'idle' }); // loaded the first time its tab opens: it reads costs, so it can be refused
+  // Side panels read owner-only numbers. A refusal (or too little data) just leaves the panel out; nothing else depends on them.
+  const [side, setSide] = useState({ forecast: null, branches: null, digest: null });
+  const [digestBusy, setDigestBusy] = useState(false);
   // UI-only preference: the owner's own number for the daily summary. Sending stays a manual tap in WhatsApp.
   const [ownerPhone, setOwnerPhone] = useState(() => localStorage.getItem('owner_whatsapp') || '');
 
@@ -65,6 +71,26 @@ function RecommendationsPage({ sectorKey = 'retail', onNavigate }) {
   }, [sectorKey]);
 
   useEffect(() => { load(); }, [load]);
+  useEffect(() => {
+    const quiet = (promise) => promise.catch(() => null);
+    Promise.all([
+      sectorKey === RESTAURANT ? quiet(aiApi.getWeeklyForecast({ sectorKey })) : null,
+      quiet(aiApi.getBranchComparison()),
+      quiet(aiApi.getDigestSettings()),
+    ]).then(([forecast, branches, digest]) => setSide({ forecast, branches, digest }));
+  }, [sectorKey]);
+
+  const changeDigest = async (next) => {
+    setDigestBusy(true);
+    try {
+      const digest = await aiApi.setDigestSettings(next);
+      setSide((d) => ({ ...d, digest }));
+    } catch (err) {
+      setError(err.message || 'تعذر حفظ إعدادات الملخص');
+    } finally {
+      setDigestBusy(false);
+    }
+  };
 
   const { reorder, dead, anomalies, smart, savings } = data;
   const insights = smart?.insights || [];
@@ -192,47 +218,62 @@ function RecommendationsPage({ sectorKey = 'retail', onNavigate }) {
           </div>
         </div>
 
-        {!loading && activeTab === 'smart' && smart && (
-          <>
-            <p className="rec-muted">كل بند محسوب من توقع الطلب على مبيعاتك الفعلية. لما بيانات الصنف تكون قليلة، الثقة بتقل وبنقولك ده صراحة.</p>
-            {insights.length === 0 && <p className="rec-empty">مفيش حاجة محتاجة تدخّل دلوقتي.</p>}
-            <ul className="rec-cards">
-              {insights.map((i) => (
-                <InsightCard
-                  key={i.id}
-                  insight={i}
-                  busy={busyId === i.id}
-                  confirming={confirmId === i.id}
-                  onAct={act}
-                  onCancel={() => setConfirmId(null)}
-                  onSnooze={(x) => hide(x, aiApi.snoozeInsight)}
-                  onDismiss={(x) => hide(x, aiApi.dismissInsight)}
-                />
-              ))}
-            </ul>
-          </>
-        )}
+        <div className="rec-body">
+          <main className="rec-main">
+            {!loading && activeTab === 'smart' && smart && (
+              <>
+                <p className="rec-muted">كل بند محسوب من توقع الطلب على مبيعاتك الفعلية. لما بيانات الصنف تكون قليلة، الثقة بتقل وبنقولك ده صراحة.</p>
+                {insights.length === 0 && <p className="rec-empty">مفيش حاجة محتاجة تدخّل دلوقتي.</p>}
+                <ul className="rec-cards">
+                  {insights.map((i) => (
+                    <InsightCard
+                      key={i.id}
+                      insight={i}
+                      busy={busyId === i.id}
+                      confirming={confirmId === i.id}
+                      onAct={act}
+                      onCancel={() => setConfirmId(null)}
+                      onSnooze={(x) => hide(x, aiApi.snoozeInsight)}
+                      onDismiss={(x) => hide(x, aiApi.dismissInsight)}
+                    />
+                  ))}
+                </ul>
+              </>
+            )}
 
-        {!loading && activeTab === 'reorder' && reorder && (
-          <BuyList
-            reorder={reorder}
-            unchecked={unchecked}
-            onToggle={toggleRow}
-            onSubmit={submitBuy}
-            onCancel={() => setConfirmBuy(false)}
-            confirming={confirmBuy}
-            busy={busyId === 'buy'}
-          />
-        )}
+            {!loading && activeTab === 'reorder' && reorder && (
+              <BuyList
+                reorder={reorder}
+                unchecked={unchecked}
+                onToggle={toggleRow}
+                onSubmit={submitBuy}
+                onCancel={() => setConfirmBuy(false)}
+                confirming={confirmBuy}
+                busy={busyId === 'buy'}
+              />
+            )}
 
-        {!loading && activeTab === 'dead' && dead && <DeadStockList dead={dead} />}
-        {!loading && activeTab === 'anomalies' && anomalies && <AnomalyList anomalies={anomalies} />}
+            {!loading && activeTab === 'dead' && dead && <DeadStockList dead={dead} />}
+            {!loading && activeTab === 'anomalies' && anomalies && <AnomalyList anomalies={anomalies} />}
 
-        {activeTab === 'menu' && menu.status === 'ok' && <MenuEngineering menu={menu.data} onNavigate={onNavigate} />}
-        {activeTab === 'menu' && menu.status === 'error' && <p className="rec-error" role="alert">{menu.message}</p>}
-        {activeTab === 'menu' && (menu.status === 'idle' || menu.status === 'loading') && <p className="rec-muted">جارٍ التحميل...</p>}
+            {activeTab === 'menu' && menu.status === 'ok' && <MenuEngineering menu={menu.data} onNavigate={onNavigate} />}
+            {activeTab === 'menu' && menu.status === 'error' && <p className="rec-error" role="alert">{menu.message}</p>}
+            {activeTab === 'menu' && (menu.status === 'idle' || menu.status === 'loading') && <p className="rec-muted">جارٍ التحميل...</p>}
 
-        {loading && <p className="rec-muted">جارٍ التحميل...</p>}
+            {loading && <p className="rec-muted">جارٍ التحميل...</p>}
+          </main>
+          <aside className="rec-aside">
+            {side.forecast?.ready && <ForecastPanel week={side.forecast} />}
+            {side.forecast && !side.forecast.ready && (
+              <section className="rec-card rec-panel" aria-label="توقع الأسبوع الجاي">
+                <h2>توقع الأسبوع الجاي</h2>
+                <p className="rec-muted">محتاج على الأقل {count(side.forecast.needed)} يوم فيهم مبيعات عشان نتوقع الأسبوع بشكل يُعتمد عليه. عندك دلوقتي {count(side.forecast.activeDays)} يوم.</p>
+              </section>
+            )}
+            {side.branches?.ready && <BranchPanel view={side.branches} />}
+            {side.digest && <DigestPanel settings={side.digest} busy={digestBusy} onChange={changeDigest} />}
+          </aside>
+        </div>
       </div>
     </section>
   );
