@@ -1,4 +1,38 @@
-# Kashiear POS
+<div align="center">
+  <h1>Kashiear POS</h1>
+  <p><strong>Offline-First Desktop POS & Inventory Management System for Retail & Apparel Stores</strong></p>
+
+  <p>
+    <img src="https://img.shields.io/badge/Electron-44-47848F?style=flat-square&logo=electron&logoColor=white" alt="Electron" />
+    <img src="https://img.shields.io/badge/React-19-61DAFB?style=flat-square&logo=react&logoColor=black" alt="React" />
+    <img src="https://img.shields.io/badge/SQLite-better--sqlite3-003B57?style=flat-square&logo=sqlite&logoColor=white" alt="SQLite" />
+    <img src="https://img.shields.io/badge/Vite-8-646CFF?style=flat-square&logo=vite&logoColor=white" alt="Vite" />
+    <img src="https://img.shields.io/badge/Jest-Tested-C21325?style=flat-square&logo=jest&logoColor=white" alt="Jest" />
+    <img src="https://img.shields.io/badge/Platform-Windows-0078D6?style=flat-square&logo=windows&logoColor=white" alt="Windows" />
+  </p>
+</div>
+
+---
+
+## English Overview
+
+**Kashiear POS** is a production-grade, offline-first Windows desktop Point of Sale and store management application built for clothing & retail stores using **Electron**, **React 19**, and local **SQLite** (`better-sqlite3`).
+
+### Core Highlights
+- **Fast POS Checkout**: Search by name, SKU, or USB HID barcode scanner, apply discounts/coupons, hold & resume invoices, and accept Cash, Card, or Credit (deferred) payments.
+- **Inventory & Apparel Variants**: Manage products, sizes, colors, SKUs, low-stock alerts, and barcode label printing.
+- **Customers, Suppliers & Returns**: Track customer debts/credit sales, supplier purchase invoices & payments, and returns/exchanges linked to original invoices.
+- **Shifts & Financial Reports**: Cash drawer open/close, shift expenses, **X/Z reports**, sales & profit analytics, and Excel (`.xlsx`) export.
+- **Security & Reliability**: First-run admin onboarding (no default credentials), `bcrypt` password hashing, `admin`/`cashier` RBAC, automated backups on exit (last 5 retained), manual backup/restore, and `electron-updater` support.
+- **Testing & API Tooling**: Unit/integration tests via **Jest**, ESLint + Prettier quality gates (`prebuild` check), and a local Express/REST test server (`npm run api`) with an included [Postman Collection](./Kashiear-POS.postman_collection.json).
+
+### Architecture
+
+![Kashiear POS Architecture](./rulse/design.png)
+
+---
+
+## التوثيق الكامل (العربية)
 
 نظام كاشير وإدارة متكامل لمحلات الملابس، مبني باستخدام Electron وReact، ويعمل محليًا على Windows باستخدام قاعدة بيانات SQLite.
 
@@ -167,7 +201,7 @@ npm run package:win
 ## هيكل المشروع
 
 ```text
-kashiear/
+kashiear-pos/
 ├── electron/
 │   ├── database/       # SQLite والمخططات وعمليات migration
 │   ├── repositories/   # استعلامات قاعدة البيانات
