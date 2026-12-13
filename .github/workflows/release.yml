@@ -1,7 +1,7 @@
 name: Release
 
-# Pushing a tag like v1.0.2 tests, builds the Windows installer and publishes it to
-# GitHub Releases; installed apps pick it up through electron-updater.
+# Pushing a matching tag tests and builds Windows, macOS, and Linux installers.
+# The shared GitHub release is published after all platform update manifests are ready.
 on:
   push:
     tags: ['v*']
@@ -10,7 +10,7 @@ permissions:
   contents: write
 
 jobs:
-  release:
+  verify:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
@@ -27,27 +27,112 @@ jobs:
           [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} != package.json v$v"; exit 1; }
       - run: pnpm exec jest --runInBand --forceExit
       - run: pnpm exec vitest run
+
+  release-windows:
+    needs: verify
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
       - run: pnpm run release:win
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          # Code signing: base64 of the .pfx and its password, under Settings > Secrets > Actions.
+          # Optional Windows signing: base64 of the .pfx and its password.
           # Without them the installer is built unsigned.
-          CSC_LINK: ${{ secrets.CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          CSC_LINK: ${{ secrets.WINDOWS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.WINDOWS_CSC_KEY_PASSWORD }}
           # Required by verify-license-time and the obfuscation step. Add it under Settings > Secrets > Actions.
           FOX_LICENSE_TIME_URL: ${{ secrets.FOX_LICENSE_TIME_URL }}
-      # The release is built as a draft (installed apps cannot see it). It goes live only after latest.yml
-      # says how many installs may take it: ROLLOUT_PERCENT repo variable, 10 by default. Widen it later
-      # with the "Rollout" workflow; set it to 0 there to stop a bad release.
-      - name: Publish the release at a staged percentage
+
+  release-macos:
+    needs: release-windows
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - name: Require macOS signing credentials for automatic updates
         shell: bash
         env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          PERCENT: ${{ vars.ROLLOUT_PERCENT || '10' }}
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
         run: |
-          node scripts/set-rollout.js release/latest.yml "$PERCENT"
+          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then
+              echo "::error::macOS signing secrets (MACOS_CSC_LINK, MACOS_CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID) are required."
+              exit 1
+            fi
+          done
+      - run: pnpm run release:mac
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          FOX_LICENSE_TIME_URL: ${{ secrets.FOX_LICENSE_TIME_URL }}
+
+  release-linux:
+    needs: release-macos
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: pnpm
+      - run: sudo apt-get update && sudo apt-get install -y fakeroot rpm squashfs-tools
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm run release:linux
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          FOX_LICENSE_TIME_URL: ${{ secrets.FOX_LICENSE_TIME_URL }}
+
+  publish-release:
+    needs: release-linux
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      # Each target publishes its own updater manifest into the same draft release.
+      # Keep the normal release global; use the Rollout workflow only to pause or stage intentionally.
+      - name: Publish all platform manifests to everyone
+        env:
+          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
+          PERCENT: '100'
+        run: |
           release_id=$(gh api "repos/ZIADMMX/fox-releases/releases" --paginate --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .id" | head -n1)
-          asset_id=$(gh api "repos/ZIADMMX/fox-releases/releases/$release_id" --jq '.assets[] | select(.name=="latest.yml") | .id')
-          gh api --method DELETE "repos/ZIADMMX/fox-releases/releases/assets/$asset_id"
-          gh api --method POST "https://uploads.github.com/repos/ZIADMMX/fox-releases/releases/$release_id/assets?name=latest.yml" -H "Content-Type: application/x-yaml" --input release/latest.yml
+          if [ -z "$release_id" ]; then
+            echo "::error::No draft GitHub release found for $GITHUB_REF_NAME."
+            exit 1
+          fi
+          gh api "repos/ZIADMMX/fox-releases/releases/$release_id" > release.json
+          for asset_name in latest.yml latest-mac.yml latest-linux.yml; do
+            asset_id=$(jq -r --arg name "$asset_name" '.assets[] | select(.name==$name) | .id' release.json | head -n1)
+            if [ -z "$asset_id" ]; then
+              echo "::error::Missing updater manifest $asset_name."
+              exit 1
+            fi
+            gh api -H "Accept: application/octet-stream" "repos/ZIADMMX/fox-releases/releases/assets/$asset_id" > "$asset_name"
+            node scripts/set-rollout.js "$asset_name" "$PERCENT"
+            gh api --method DELETE "repos/ZIADMMX/fox-releases/releases/assets/$asset_id"
+            gh api --method POST "https://uploads.github.com/repos/ZIADMMX/fox-releases/releases/$release_id/assets?name=$asset_name" \
+              -H "Content-Type: application/x-yaml" --input "$asset_name"
+          done
           gh api --method PATCH "repos/ZIADMMX/fox-releases/releases/$release_id" -F draft=false

@@ -1,13 +1,15 @@
 const express = require('express');
 const router = express.Router();
 const authService = require('../electron/services/auth.service');
-const { generateCsrfToken } = require('../electron/security/csrfProtection');
+const { generateCsrfToken, csrfTokenHandler } = require('../electron/security/csrfProtection');
+const { checkActionRateLimit } = require('../electron/services/rateLimiter');
+const {
+  validateExpress,
+  loginBodySchema,
+  personalProfileBodySchema,
+} = require('../electron/validators/zod');
 
-router.get('/auth/csrf-token', (req, res) => {
-  const token = typeof req.csrfToken === 'function' ? req.csrfToken() : generateCsrfToken();
-  res.setHeader('X-CSRF-Token', token);
-  res.json({ csrfToken: token });
-});
+router.get('/auth/csrf-token', csrfTokenHandler);
 
 router.get('/auth/profile', (req, res, next) => {
   try {
@@ -18,7 +20,7 @@ router.get('/auth/profile', (req, res, next) => {
   }
 });
 
-router.put('/auth/profile', (req, res, next) => {
+router.put('/auth/profile', validateExpress({ body: personalProfileBodySchema }), (req, res, next) => {
   try {
     authService.requireAuth();
     res.json({ profile: authService.saveMyProfile(req.body) });
@@ -27,9 +29,20 @@ router.put('/auth/profile', (req, res, next) => {
   }
 });
 
-router.post('/auth/login', (req, res, next) => {
+router.post('/auth/login', validateExpress({ body: loginBodySchema }), async (req, res, next) => {
   try {
     const { username, password } = req.body;
+    const normalizedUser = String(username || '').trim().toLowerCase();
+    if (normalizedUser) {
+      const accountLimit = await checkActionRateLimit(`account:${normalizedUser}`, 'POST /api/auth/login');
+      if (!accountLimit.allowed) {
+        res.set('Retry-After', String(Math.max(1, Math.ceil(accountLimit.retryAfterMs / 1000))));
+        return res.status(429).json({
+          error: 'تم إيقاف تسجيل الدخول لهذا الحساب مؤقتًا بسبب كثرة المحاولات',
+          retryAfterMs: accountLimit.retryAfterMs,
+        });
+      }
+    }
     // لا نستخدم المستدعي الافتراضي حتى لا يُحفظ توكن الـ API كجلسة افتراضية مشتركة
     const session = authService.login(username, password, 'rest-api');
     const csrfToken = typeof req.csrfToken === 'function' ? req.csrfToken(session?.id) : generateCsrfToken(session?.id);

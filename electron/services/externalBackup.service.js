@@ -92,6 +92,15 @@ function copyToExternal(sourcePath, now = Date.now()) {
   const tempPath = `${destPath}.tmp-${process.pid}`;
   try {
     fs.copyFileSync(sourcePath, tempPath);
+    try {
+      const { dbPath } = require('../database/db');
+      const { getDbKeyHex, hasDbKey, getPortableBackupKeyHex, isPlaintextSqliteFile, rekeyDatabaseFile } = require('../security/dbKey');
+      if (dbPath && dbPath !== ':memory:' && hasDbKey(path.dirname(dbPath)) && !isPlaintextSqliteFile(tempPath)) {
+        rekeyDatabaseFile(tempPath, getDbKeyHex(path.dirname(dbPath)), getPortableBackupKeyHex());
+      }
+    } catch (rekeyErr) {
+      logError('ExternalBackupRekey', rekeyErr);
+    }
     const fd = fs.openSync(tempPath, 'r+');
     try {
       fs.fsyncSync(fd);

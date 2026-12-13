@@ -3,6 +3,7 @@ import { normalizeErrorMessage } from '../utils/normalizeError';
 import * as licenseApi from '../api/license.js';
 import eula from '../../shared/eula.json';
 import LegalDocumentText, { fillPlaceholders } from './LegalDocumentText.jsx';
+import LicenseDataBrowser from './LicenseDataBrowser.jsx';
 
 const EULA_VALUES = {
   product_name: eula.productName,
@@ -12,32 +13,63 @@ const EULA_VALUES = {
   vendor_address: eula.vendor.address,
 };
 
-// The owner can always take the shop's data out while the app is locked.
-function ExportDataSection() {
+// The owner can always browse and take the shop's data out while the app is locked.
+function ExportDataSection({ onOpenDataBrowser }) {
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
   const [message, setMessage] = useState('');
-  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const [busyAction, setBusyAction] = useState('');
 
-  async function handleExport(e) {
+  async function handlePreview(e) {
     e.preventDefault();
     setMessage('');
-    setBusy(true);
+    setError('');
+    setBusyAction('preview');
+    try {
+      const data = await licenseApi.previewLockedData({
+        username: username.trim(),
+        password,
+      });
+      setPassword('');
+      onOpenDataBrowser(data);
+    } catch (err) {
+      setError(normalizeErrorMessage(err) || 'تعذر فتح شاشة استعراض البيانات');
+    } finally {
+      setBusyAction('');
+    }
+  }
+
+  async function handleExport() {
+    if (!username.trim() || !password) {
+      setError('أدخل اسم المستخدم وكلمة المرور أولاً');
+      return;
+    }
+    setMessage('');
+    setError('');
+    setBusyAction('export');
     try {
       const result = await licenseApi.exportAllData({ username: username.trim(), password });
       if (!result?.canceled) setMessage(`✓ تم حفظ البيانات في: ${result.path}`);
       setPassword('');
     } catch (err) {
-      setMessage(normalizeErrorMessage(err) || 'تعذر تصدير البيانات');
+      setError(normalizeErrorMessage(err) || 'تعذر تصدير البيانات');
     } finally {
-      setBusy(false);
+      setBusyAction('');
     }
   }
 
+  const busy = busyAction !== '';
+
   return (
-    <form onSubmit={handleExport} className="license-modal-form" style={{ marginTop: '20px' }}>
+    <form onSubmit={handlePreview} className="license-modal-form" style={{ marginTop: '20px' }}>
       <div className="license-input-panel">
-        <span className="license-input-label">📤 تصدير كل بيانات المحل (Excel) بحساب مدير النظام:</span>
+        <span className="license-input-label">
+          📊 استعراض وأخذ نسخة من كل بيانات المتجر بحساب مدير النظام:
+        </span>
+        <p className="hwid-help-note" style={{ marginTop: 0, marginBottom: '10px' }}>
+          بياناتك محفوظة بالكامل على جهازك؛ يمكنك استعراض جميع الجداول وتصديرها سواء قررت الاستمرار وتفعيل البرنامج أم لا.
+        </p>
         <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
           <input
             aria-label="اسم مستخدم المدير"
@@ -60,10 +92,31 @@ function ExportDataSection() {
           />
         </div>
       </div>
+      {error && (
+        <div className="license-modal-error" role="alert" style={{ marginTop: '10px' }}>
+          <span>⚠️</span>
+          <span>{error}</span>
+        </div>
+      )}
       {message && <p className="hwid-help-note" role="status">{message}</p>}
-      <button type="submit" className="license-btn-submit" style={{ width: '100%', justifyContent: 'center', marginTop: '12px' }} disabled={busy}>
-        {busy ? '⏳ جاري التصدير...' : '📤 تصدير كل البيانات'}
-      </button>
+      <div className="license-export-actions">
+        <button
+          type="submit"
+          className="license-btn-submit"
+          style={{ flex: 1, justifyContent: 'center' }}
+          disabled={busy}
+        >
+          {busyAction === 'preview' ? '⏳ جاري التحقق...' : '📊 استعراض البيانات وأخذ نسخة'}
+        </button>
+        <button
+          type="button"
+          className="license-btn-cancel"
+          onClick={handleExport}
+          disabled={busy}
+        >
+          {busyAction === 'export' ? '⏳ جاري التصدير...' : '📤 تصدير Excel مباشر'}
+        </button>
+      </div>
     </form>
   );
 }
@@ -72,18 +125,18 @@ function lockHeading(verificationError, reason) {
   if (verificationError) {
     return {
       title: 'تعذر التحقق من وقت الترخيص',
-      body: 'اتصل بالإنترنت ثم أعد المحاولة. لن تُحذف بيانات المتجر.',
+      body: 'اتصل بالإنترنت ثم أعد المحاولة. لن تُحذف بيانات المتجر، ويمكنك استعراضها وتصديرها بالأسفل.',
     };
   }
   if (reason) {
     return {
       title: 'التفعيل متوقف',
-      body: `${reason}. أرسل معرّف جهازك للدعم الفني لاستلام مفتاح جديد. بيانات المتجر محفوظة ويمكنك تصديرها بالأسفل.`,
+      body: `${reason}. أرسل معرّف جهازك للدعم الفني لاستلام مفتاح جديد. بيانات المتجر محفوظة ويمكنك استعراضها وتصديرها بالأسفل.`,
     };
   }
   return {
-    title: 'انتهت الفترة التجريبية (14 يوماً)',
-    body: 'يرجى تفعيل البرنامج بواسطة مفتاح التفعيل الخاص بك لمتابعة الاستخدام. بيانات المتجر محفوظة ويمكنك تصديرها بالأسفل.',
+    title: 'انتهت الفترة التجريبية (30 يوماً)',
+    body: 'يرجى تفعيل البرنامج بواسطة مفتاح التفعيل الخاص بك لمتابعة الاستخدام. بيانات المتجر محفوظة ويمكنك استعراضها وتصديرها بالأسفل سواء قررت التفعيل أم لا.',
   };
 }
 
@@ -95,6 +148,7 @@ function LicenseLockScreen({ hwid, error: verificationError, reason = '', onRetr
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
+  const [browserData, setBrowserData] = useState(null);
 
   function handleCopyHwid() {
     navigator.clipboard.writeText(hwid);
@@ -234,13 +288,20 @@ function LicenseLockScreen({ hwid, error: verificationError, reason = '', onRetr
             </button>
           </form>
 
-          {!verificationError && <ExportDataSection />}
+          <ExportDataSection onOpenDataBrowser={setBrowserData} />
 
           <div style={{ textAlign: 'center', marginTop: '16px', fontSize: '11.5px', color: '#94a3b8' }}>
             foxcloud POS · نظام ERP متكامل متعدد القطاعات
           </div>
         </div>
       </div>
+
+      {browserData && (
+        <LicenseDataBrowser
+          initialData={browserData}
+          onClose={() => setBrowserData(null)}
+        />
+      )}
     </div>
   );
 }

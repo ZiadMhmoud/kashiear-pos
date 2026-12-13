@@ -3,6 +3,22 @@ const path = require('node:path');
 const fs = require('node:fs');
 const { pathToFileURL } = require('node:url');
 
+if (app.isPackaged) {
+  const blockedFlag = (arg) => /^--(inspect|inspect-brk|inspect-port|remote-debugging-port|remote-debugging-pipe)(=|$)/i.test(String(arg));
+  if (process.env.ELECTRON_RUN_AS_NODE || process.execArgv.some(blockedFlag) || process.argv.some(blockedFlag)) {
+    try {
+      require('./security/securityAudit').recordSecurityEvent({
+        event: 'db_debug_blocked',
+        title: 'تم منع محاولة تشغيل البرنامج بوضع الفحص أو التصحيح',
+        severity: 'critical',
+        details: { runAsNode: Boolean(process.env.ELECTRON_RUN_AS_NODE), argv: process.argv.slice(1) },
+      });
+    } catch {}
+    app.exit(1);
+    process.exit(1);
+  }
+}
+
 const { logError } = require('./services/logger.service');
 
 // تسجيل معالجات الاستثناءات العامة لمنع انهيار البرنامج المفاجئ وحفظ تفاصيل الخطأ في السجل
@@ -54,10 +70,22 @@ function setupUserDataDirectory() {
 
     if (!customUserDataDir && fs.existsSync(legacyDir) && legacyDir.toLowerCase() !== targetUserDataPath.toLowerCase()) {
       if (!fs.existsSync(targetDb) && fs.existsSync(legacyDb)) {
-        try { fs.copyFileSync(legacyDb, targetDb); } catch {}
-        for (const ext of ['-wal', '-shm']) {
-          if (fs.existsSync(legacyDb + ext)) {
-            try { fs.copyFileSync(legacyDb + ext, targetDb + ext); } catch {}
+        // Copy encryption keys first so an encrypted shop.db is never stranded without its .db.key.
+        for (const file of ['.db.key', '.vault.key', 'central-server.json']) {
+          const srcFile = path.join(legacyDir, file);
+          const dstFile = path.join(targetUserDataPath, file);
+          if (fs.existsSync(srcFile) && !fs.existsSync(dstFile)) {
+            try { fs.copyFileSync(srcFile, dstFile); } catch {}
+          }
+        }
+        const legacyDbKey = path.join(legacyDir, '.db.key');
+        const targetDbKey = path.join(targetUserDataPath, '.db.key');
+        if (!fs.existsSync(legacyDbKey) || fs.existsSync(targetDbKey)) {
+          try { fs.copyFileSync(legacyDb, targetDb); } catch {}
+          for (const ext of ['-wal', '-shm']) {
+            if (fs.existsSync(legacyDb + ext)) {
+              try { fs.copyFileSync(legacyDb + ext, targetDb + ext); } catch {}
+            }
           }
         }
         for (const folder of ['images', 'backups', 'employee-images']) {
@@ -65,13 +93,6 @@ function setupUserDataDirectory() {
           const dstFolder = path.join(targetUserDataPath, folder);
           if (fs.existsSync(srcFolder) && !fs.existsSync(dstFolder)) {
             try { fs.cpSync(srcFolder, dstFolder, { recursive: true }); } catch {}
-          }
-        }
-        for (const file of ['central-server.json', '.vault.key']) {
-          const srcFile = path.join(legacyDir, file);
-          const dstFile = path.join(targetUserDataPath, file);
-          if (fs.existsSync(srcFile) && !fs.existsSync(dstFile)) {
-            try { fs.copyFileSync(srcFile, dstFile); } catch {}
           }
         }
       }
@@ -109,6 +130,8 @@ const { registerSalesHandlers } = require('./handlers/sales.handler');
 const { registerKitchenHandlers } = require('./handlers/kitchen.handler');
 const { registerTablesHandlers } = require('./handlers/tables.handler');
 const { registerRecipesHandlers } = require('./handlers/recipes.handler');
+const { registerFoodCostHandlers } = require('./handlers/foodCost.handler');
+const { registerWasteHandlers } = require('./handlers/waste.handler');
 const { registerProductHandlers } = require('./handlers/products.handler');
 const { registerAuthHandlers } = require('./handlers/auth.handler');
 const { registerUsersHandlers } = require('./handlers/users.handler');
@@ -154,6 +177,7 @@ const { registerCourtsHandlers } = require('./handlers/courts.handler');
 const { registerGroceryHandlers } = require('./handlers/grocery.handler');
 const { registerEInvoiceHandlers } = require('./handlers/einvoice.handler');
 const { registerAppHandlers } = require('./handlers/app.handler');
+const { registerMobileScannerHandlers } = require('./handlers/mobileScanner.handler');
 const { registerRecoveryHandlers } = require('./handlers/recovery.handler');
 const recoveryService = require('./services/recovery.service');
 const { configureUpdater } = require('./updater');
@@ -223,7 +247,7 @@ async function backupBeforeMigrationIfNeeded() {
   fs.mkdirSync(dir, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
   const target = path.join(dir, `shop-before-v${app.getVersion()}-${stamp}.db`);
-  await db.backup(target);
+  db.prepare('VACUUM INTO ?').run(target);
 
   const backups = fs.readdirSync(dir)
     .filter((file) => file.endsWith('.db'))
@@ -241,10 +265,24 @@ async function backupBeforeMigrationIfNeeded() {
 function runMigrations() {
   runAllMigrations();
   try {
+    const userDataDir = app.getPath('userData');
+    require('./security/privateTempFiles').cleanupStaleDirectories(
+      path.join(userDataDir, 'open-files')
+    );
+  } catch (err) {
+    logError('OpenFileTempCleanup', err);
+  }
+  try {
     const moved = require('./services/mediaFiles').migrateLegacy(db);
     if (moved) logError('MediaMigration', `moved ${moved} legacy base64 pictures out of the database`);
   } catch (err) {
     logError('MediaMigration', err);
+  }
+  try {
+    const migrated = require('./services/crmAttachments.service').migratePlaintextAttachments();
+    if (migrated) logError('CrmAttachmentMigration', `encrypted ${migrated} legacy CRM attachments`);
+  } catch (err) {
+    logError('CrmAttachmentMigration', err);
   }
 }
 
@@ -363,6 +401,13 @@ app.whenReady().then(async () => {
     const authService = require('./services/auth.service');
     authService.clearAllSessions();
     dbReady = true;
+    try {
+      require('./security/securityAudit').flushToDbAudit({
+        userDataDir: app.getPath('userData'),
+        auditService: require('./services/audit.service'),
+        notificationsService: require('./services/notifications.service'),
+      });
+    } catch {}
     writeLastRunVersion();
   } catch (err) {
     logError('DatabaseInit', err);
@@ -394,6 +439,8 @@ app.whenReady().then(async () => {
   registerKitchenHandlers();
   registerTablesHandlers();
   registerRecipesHandlers();
+  registerFoodCostHandlers();
+  registerWasteHandlers();
   registerBundlePromotionHandlers();
   registerReportsHandlers();
   registerPrintHandlers();
@@ -426,6 +473,18 @@ app.whenReady().then(async () => {
   registerGroceryHandlers();
   registerEInvoiceHandlers();
   registerAppHandlers();
+  registerMobileScannerHandlers();
+  const mobileScannerServer = require('./services/mobileScannerServer.service');
+  mobileScannerServer.onBarcodeScanned((scan) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('mobileScanner:barcode', scan);
+    }
+  });
+  mobileScannerServer.onStatusChanged((status) => {
+    if (mainWindow && !mainWindow.isDestroyed()) {
+      mainWindow.webContents.send('mobileScanner:statusChanged', status);
+    }
+  });
   registerRecoveryHandlers({ isAppUrl });
   registerReturnsHandlers();
   registerExportHandlers();
@@ -464,11 +523,11 @@ app.whenReady().then(async () => {
   const crmService = require('./services/crm.service');
   startSafeInterval('CrmReminders', () => crmService.checkDueReminders(), 60_000);
   const dailyMessagesService = require('./services/dailyMessages.service');
+  startSafeInterval('MorningDigest', () => require('./services/morningDigest.service').notifyMorningDigest(), 10 * 60_000);
   startSafeInterval('DailyMessagesSummary', () => dailyMessagesService.notifyDailySummary(), 10 * 60_000);
   // Gym/subscription members whose membership ends within 3 days. The service itself
   // notifies once a day, so restarts and the hourly tick don't repeat it.
   startSafeInterval('ExpiringSubscriptions', () => require('./services/subscriptions.service').checkExpiringSubscriptions(), 60 * 60_000);
-  startSafeInterval('MorningDigest', () => require('./services/morningDigest.service').notifyMorningDigest(), 10 * 60_000);
   const casesService = require('./services/cases.service');
   startSafeInterval('CourtSessionReminders', () => casesService.checkDueCourtSessionReminders(48), 60_000);
     startSafeInterval('LegalTaskReminders', () => casesService.checkDueCaseTaskReminders(), 60_000);
@@ -509,6 +568,9 @@ async function runShutdownSteps() {
     ['ClearSessions', () => require('./services/auth.service').clearAllSessions()],
     ['ResilienceShutdown', () => require('./services/resilience.service').shutdownSystemBackbone()],
     ['LanServerStop', () => require('./services/lanServer.service').stopServer()],
+    ['LocalTrackingStop', () => require('./services/localTrackingServer.service').stop()],
+    ['MobileScannerStop', () => require('./services/mobileScannerServer.service').stop()],
+    ['DatabaseClose', () => require('./database/connection').closeDatabase()],
   ];
   for (const [name, run] of steps) {
     try {

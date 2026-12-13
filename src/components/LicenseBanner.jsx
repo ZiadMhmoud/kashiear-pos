@@ -47,7 +47,7 @@ function LicenseBanner({ status, onActivateSuccess }) {
           {status.warning ? (
             <strong role="alert">تحذير: تنتهي الفترة التجريبية خلال {status.remainingDays === 1 ? 'يوم واحد' : 'يومين'}. فعّل النظام قبل انتهائها؛ ستظل بيانات المتجر محفوظة.</strong>
           ) : (
-            <span>متبقي <strong>{status.remainingDays} يوماً</strong> على انتهاء الفترة التجريبية (14 يوماً)</span>
+            <span>متبقي <strong>{status.remainingDays} يوماً</strong> على انتهاء الفترة التجريبية (30 يوماً)</span>
           )}
         </div>
         <button

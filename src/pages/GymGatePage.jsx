@@ -1,5 +1,8 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import useMemberQr from '../components/gym/useMemberQr.js';
+import useBarcodeScanner from '../hooks/useBarcodeScanner.js';
+import { useMobileScanner } from '../contexts/MobileScannerContext.jsx';
+import * as mobileScannerApi from '../api/mobileScanner.js';
 import * as subsApi from '../api/subscriptions.js';
 import * as customersApi from '../api/customers.js';
 import { MemberPicker } from '../components/gym/GymBits.jsx';
@@ -91,6 +94,7 @@ function QrDialog({ members, onClose }) {
 
   const print = () => {
     const frame = document.createElement('iframe');
+    frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
     frame.style.cssText = 'position:fixed;inset-inline-start:-9999px;inline-size:0;block-size:0;border:0';
     document.body.appendChild(frame);
     const doc = frame.contentDocument;
@@ -144,6 +148,7 @@ export default function GymGatePage({ onNavigate }) {
   const [members, setMembers] = useState([]);
   const inputRef = useRef(null);
   const resetTimer = useRef(null);
+  const { openMobileScanner, connectedCount: mobileConnectedCount } = useMobileScanner();
 
   const loadOverview = useCallback(() => subsApi.getGymGateOverview().then(setOverview).catch((e) => setError(`تعذر تحميل سجل الدخول: ${errText(e)}`)), []);
 
@@ -179,9 +184,8 @@ export default function GymGatePage({ onNavigate }) {
     inputRef.current?.focus();
   }, []);
 
-  const submit = async (e) => {
-    e.preventDefault();
-    const text = code.trim();
+  const processGateCode = useCallback(async (rawText, meta) => {
+    const text = String(rawText || '').trim();
     if (!text || busy) return;
     setBusy(true);
     setError('');
@@ -192,11 +196,40 @@ export default function GymGatePage({ onNavigate }) {
       clearTimeout(resetTimer.current);
       resetTimer.current = setTimeout(reset, RESET_MS);
       loadOverview();
+      if (meta?.source === 'mobile' && mobileScannerApi.ackMobileScannerScan.isAvailable()) {
+        mobileScannerApi.ackMobileScannerScan({
+          scanId: meta.scanId,
+          barcode: text,
+          status: result.result === 'denied' ? 'error' : 'ok',
+          message: REASONS[result.reason] || (result.result === 'allowed' ? 'تم تسجيل الدخول' : 'تم الفحص'),
+        }).catch(() => {});
+      }
     } catch (err) {
-      setError(errText(err));
+      const msg = errText(err);
+      setError(msg);
+      if (meta?.source === 'mobile' && mobileScannerApi.ackMobileScannerScan.isAvailable()) {
+        mobileScannerApi.ackMobileScannerScan({
+          scanId: meta.scanId,
+          barcode: text,
+          status: 'error',
+          message: msg,
+        }).catch(() => {});
+      }
     } finally {
       setBusy(false);
     }
+  }, [busy, loadOverview, reset]);
+
+  useBarcodeScanner((scannedCode, meta) => {
+    if (qrOpen) return;
+    if (meta?.source === 'mobile') {
+      processGateCode(scannedCode, meta);
+    }
+  }, { enabled: !qrOpen });
+
+  const submit = async (e) => {
+    e.preventDefault();
+    await processGateCode(code);
   };
 
   const registerSession = async () => {
@@ -233,6 +266,9 @@ export default function GymGatePage({ onNavigate }) {
           <span className="gym-muted">{GATE}</span>
         </div>
         <div className="gate-top__end">
+          <button type="button" className="gym-btn gym-btn--sm" onClick={openMobileScanner}>
+            {mobileConnectedCount > 0 ? `كاميرا (${mobileConnectedCount})` : 'كاميرا الموبايل'}
+          </button>
           <button type="button" className="gym-btn gym-btn--sm" onClick={() => setQrOpen(true)}>بطاقات QR</button>
           <span className={`gate-reader${ready ? ' is-on' : ''}`}><i aria-hidden="true" />{ready ? 'القارئ جاهز' : 'اضغط للمسح'}</span>
           <span className="gym-muted gate-date">{now.toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'numeric', year: 'numeric' })}</span>

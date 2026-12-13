@@ -24,11 +24,17 @@ function registerAutoWorkshopHandlers() {
   });
   // Customer car tracking (public page + in-app preview)
   const tracking = require('../services/tracking.service');
-  safeHandle('enterprise:createTrackingLink', (event, orderId) => {
-    const link = tracking.getLink(orderId);
+  safeHandle('enterprise:getTrackingEndpoints', () => tracking.getTrackingEndpoints());
+  safeHandle('enterprise:setTrackingEndpoints', (_event, payload) => {
+    authService.requireAdmin();
+    return tracking.setTrackingEndpoints(payload || {});
+  });
+  safeHandle('enterprise:createTrackingLink', async (event, orderId) => {
+    const link = await tracking.getLinkWithQr(orderId);
     tracking.publishOne(orderId).catch(() => {}); // so the page already exists when the customer opens it; the 15 s loop retries on failure
     return link;
   });
+  safeHandle('enterprise:setTrackingExpiry', (_event, payload) => tracking.setTrackingExpiry(payload?.orderId, payload?.days));
   safeHandle('enterprise:revokeTrackingLink', (event, orderId) => tracking.revokeLink(orderId));
   safeHandle('enterprise:previewTracking', (event, orderId) => tracking.getPreviewHtml(orderId));
   safeHandle('enterprise:getWorkOrderPhotos', (event, orderId) => tracking.listPhotos(orderId));
@@ -62,7 +68,12 @@ function registerAutoWorkshopHandlers() {
   safeHandle('enterprise:getPartsOrder', (event, id) => { workshop.requireCostAccess(); return workshop.getPartsOrder(id); });
   safeHandle('enterprise:receivePartsOrder', (event, id) => { workshop.requireCostAccess(); return workshop.receivePartsOrder(id); });
   safeHandle('enterprise:cancelPartsOrder', (event, id) => { workshop.requireCostAccess(); return workshop.cancelPartsOrder(id); });
-  safeHandle('enterprise:setWorkOrderStatus', (event, payload) => workshop.stripCosts(workshop.setStatus(payload?.id, payload?.status)));
+  safeHandle('enterprise:setWorkOrderStatus', (event, payload) => workshop.stripCosts(
+    workshop.setStatus(payload?.id, payload?.status, {
+      version: payload?.version,
+      idempotencyKey: payload?.idempotencyKey,
+    })
+  ));
   safeHandle('enterprise:getOrderProfit', (event, orderId) => workshop.getOrderProfit(orderId));
   safeHandle('enterprise:setPartCost', (event, payload) => workshop.setPartCost(payload?.variantId, payload?.cost));
   safeHandle('enterprise:setLaborCostPerHour', (event, value) => workshop.setLaborCostPerHour(value));

@@ -9,20 +9,21 @@ import { formatProductImageUrl } from '../utils/media.js';
 import { hasPermission } from '../utils/accessControl.js';
 import { useBusinessProfile } from '../contexts/BusinessProfileContext.jsx';
 import { useUser } from '../contexts/UserContext.jsx';
+import { useMobileScanner } from '../contexts/MobileScannerContext.jsx';
 import BundlePromotionsPanel from '../components/products/BundlePromotionsPanel.jsx';
 import ProductUnitsModal from '../components/products/ProductUnitsModal.jsx';
-import RecipeDialog from '../components/products/RecipeDialog.jsx';
 import ExpiryManagerModal from '../components/products/ExpiryManagerModal.jsx';
 import {
   AddProductDialog, ArchiveDialog, ArchiveGlyph, Dialog, ProductDetailsDialog, UnlockDialog,
 } from '../components/products/ProductDialogs.jsx';
 import { getCategoryIcon } from '../components/ProductGrid.jsx';
 import {
-  AlertIcon, EyeIcon, GiftIcon, KeyIcon, LockIcon, PencilIcon, PlusIcon, ProductLineIcon, SearchIcon,
+  AlertIcon, CameraIcon, EyeIcon, GiftIcon, KeyIcon, LockIcon, PencilIcon, PlusIcon, ProductLineIcon, SearchIcon,
   SheetIcon, ShieldIcon,
 } from '../components/icons/PosIcons.jsx';
 import { setProducts } from '../features/products/productsSlice';
 import * as groceryApi from '../api/grocery.js';
+import * as mobileScannerApi from '../api/mobileScanner.js';
 import * as printingApi from '../api/printing.js';
 import * as productsApi from '../api/products.js';
 import '../styles/products.css';
@@ -171,12 +172,19 @@ function ProductsPage({ onNavigate }) {
   const customAttributes = attributes.filter((attribute) => !['size', 'color'].includes(attribute.attribute_key));
 
   const {
-    products, loading, error, addProduct, addVariant, addVariantsBulk, editProduct, removeProduct, editVariant, removeVariant, refresh,
+    products: catalog, loading, error, addProduct, addVariant, addVariantsBulk, editProduct, removeProduct, editVariant, removeVariant, refresh,
   } = useProducts();
 
+  // A restaurant's dishes have their own Menu page; this one keeps the ingredients.
+  const isRestaurant = sectorKey === 'cafe_restaurant';
+  const products = useMemo(
+    () => (isRestaurant ? catalog.filter((product) => product.kind !== 'menu') : catalog),
+    [catalog, isRestaurant]
+  );
+
   useEffect(() => {
-    if (products) dispatch(setProducts(products));
-  }, [products, dispatch]);
+    if (catalog) dispatch(setProducts(catalog));
+  }, [catalog, dispatch]);
 
   /* ---- access (server decides; the UI only mirrors it) ---- */
   // Until (or if) the main process answers, mirror the signed-in user's own rights.
@@ -303,11 +311,12 @@ function ProductsPage({ onNavigate }) {
     [log]
   );
 
+  const { openMobileScanner, connectedCount: mobileConnectedCount } = useMobileScanner();
+
   /* ---- dialogs ---- */
   const [dialog, setDialog] = useState(null); // { type, productId?, after? }
   const [scannedBarcode, setScannedBarcode] = useState('');
   const [unitsTarget, setUnitsTarget] = useState(null);
-  const [recipeTarget, setRecipeTarget] = useState(null);
   const [showImport, setShowImport] = useState(false);
   const [showExpiry, setShowExpiry] = useState(false);
   const [showBundles, setShowBundles] = useState(false);
@@ -337,12 +346,31 @@ function ProductsPage({ onNavigate }) {
     }
   }
 
-  useBarcodeScanner((code) => {
+  useBarcodeScanner((code, meta) => {
     const clean = normalizeBarcodeText(code);
     if (!clean) return;
     playSuccessBeep();
-    if (dialog?.type === 'add') setScannedBarcode(clean);
-    else if (!dialog) setSearch(clean);
+    if (dialog?.type === 'add') {
+      setScannedBarcode(clean);
+      if (meta?.source === 'mobile' && mobileScannerApi.ackMobileScannerScan.isAvailable()) {
+        mobileScannerApi.ackMobileScannerScan({
+          scanId: meta.scanId,
+          barcode: clean,
+          status: 'ok',
+          message: `تم إدخال الباركود: ${clean}`,
+        }).catch(() => {});
+      }
+    } else if (!dialog) {
+      setSearch(clean);
+      if (meta?.source === 'mobile' && mobileScannerApi.ackMobileScannerScan.isAvailable()) {
+        mobileScannerApi.ackMobileScannerScan({
+          scanId: meta.scanId,
+          barcode: clean,
+          status: 'ok',
+          message: `بحث بالباركود: ${clean}`,
+        }).catch(() => {});
+      }
+    }
   });
 
   async function handlePrint(variant, productName, labelType, copies = 1) {
@@ -370,7 +398,7 @@ function ProductsPage({ onNavigate }) {
       {/* ---------- Header ---------- */}
       <header className="prd-header">
         <div>
-          <h1 className="prd-title">إدارة {termProducts}</h1>
+          <h1 className="prd-title">{isRestaurant ? 'المكونات والمخزون' : `إدارة ${termProducts}`}</h1>
           <p className="prd-subtitle">
             {kpis.products} {termProducts} · {kpis.categories} تصنيفات · الأسعار والخيارات من هنا — تعديل الكميات من{' '}
             <button type="button" className="prd-link-btn" onClick={() => onNavigate?.('branches')}>قسم المخزون</button>
@@ -397,6 +425,15 @@ function ProductsPage({ onNavigate }) {
               )}
             </button>
           )}
+          <button
+            type="button"
+            className="prd-btn prd-btn--outline"
+            onClick={openMobileScanner}
+            title="استخدم كاميرا الموبايل لمسح باركود المنتجات"
+          >
+            <CameraIcon size={18} />
+            {mobileConnectedCount > 0 ? `كاميرا الموبايل (${mobileConnectedCount})` : 'كاميرا الموبايل'}
+          </button>
           <button
             type="button"
             className="prd-btn prd-btn--soft"
@@ -673,6 +710,7 @@ function ProductsPage({ onNavigate }) {
           canAdjustStock={access.canAdjustStock}
           termProduct={termProduct}
           scannedBarcode={scannedBarcode}
+          onOpenMobileScanner={openMobileScanner}
           onClose={() => { setDialog(null); setScannedBarcode(''); }}
           onSave={async (data) => {
             await withRefresh(() => addProduct(data));
@@ -700,7 +738,7 @@ function ProductsPage({ onNavigate }) {
           onPrintBarcode={(variant, copies) => handlePrint(variant, openProduct.name, 'barcode', copies)}
           onPrintPriceTag={(variant, copies) => handlePrint(variant, openProduct.name, 'hangTag', copies)}
           onOpenUnits={(variant) => setUnitsTarget({ variant, productName: openProduct.name, soldByWeight: Boolean(openProduct.sold_by_weight) })}
-          onOpenRecipe={sectorKey === 'cafe_restaurant' ? (variant) => setRecipeTarget({ variant, productName: openProduct.name }) : null}
+          showLabels={!isRestaurant}
         />
       )}
 
@@ -721,16 +759,6 @@ function ProductsPage({ onNavigate }) {
             <LogList entries={log} />
           </div>
         </Dialog>
-      )}
-
-      {recipeTarget && (
-        <RecipeDialog
-          variant={recipeTarget.variant}
-          productName={recipeTarget.productName}
-          products={products}
-          canEdit={access.canEdit}
-          onClose={() => { setRecipeTarget(null); refresh(); }}
-        />
       )}
 
       {unitsTarget && (

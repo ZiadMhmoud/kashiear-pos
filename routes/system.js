@@ -5,10 +5,15 @@ const reportsService = require('../electron/services/reports.service');
 const notificationsService = require('../electron/services/notifications.service');
 const settingsRepo = require('../electron/repositories/settings.repository');
 const resilienceService = require('../electron/services/resilience.service');
+const {
+  validateExpress,
+  reportsQuerySchema,
+  notificationsQuerySchema,
+} = require('../electron/validators/zod');
 
-router.get('/reports', (req, res, next) => {
+router.get('/reports', validateExpress({ query: reportsQuerySchema }), (req, res, next) => {
   try {
-    const period = req.query.period || 'today';
+    const period = req.query.period;
     if (!authService.getCurrentSession()) {
       return res.status(401).json({ error: 'يجب تسجيل الدخول أولاً' });
     }
@@ -18,11 +23,10 @@ router.get('/reports', (req, res, next) => {
   }
 });
 
-router.get('/notifications', (req, res, next) => {
+router.get('/notifications', validateExpress({ query: notificationsQuerySchema }), (req, res, next) => {
   try {
     authService.requireAuth(req.token);
-    const limit = Number(req.query.limit) || 20;
-    res.json(notificationsService.getAll({ limit }));
+    res.json(notificationsService.getAll({ limit: req.query.limit }));
   } catch (err) {
     next(err);
   }

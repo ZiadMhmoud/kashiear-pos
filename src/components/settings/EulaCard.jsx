@@ -9,6 +9,8 @@ const VALUES = {
   vendor_phone: eula.vendor.phone,
   vendor_email: eula.vendor.email,
   vendor_address: eula.vendor.address,
+  vendor_commercial_registration: eula.vendor.commercialRegistration,
+  vendor_tax_number: eula.vendor.taxNumber,
 };
 
 const vendorNotFilled = Object.values(eula.vendor).some((value) => value.startsWith('('));

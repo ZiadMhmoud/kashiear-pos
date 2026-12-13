@@ -43,6 +43,19 @@ npx wrangler deploy
 FOX_LICENSE_TIME_URL=https://foxcloud-license.<اسمك>.workers.dev/api/license/time
 ```
 
+## مزامنة بيانات العملاء والحذف
+
+نسخة التطبيق الحالية لا تبدأ رفع العملاء تلقائيًا قبل إقرار مسؤول المنشأة بإشعار المزامنة داخل الإعدادات. الإشعار يوضح الحقول المرسلة والغرض منها؛ يجب على المنشأة عرض سياسة الخصوصية وتحديد الأساس القانوني المناسب لعملائها.
+
+نقاط API لنسخة العملاء:
+
+- `POST /api/sync/customers`: إضافة/تحديث بيانات عملاء الجهاز المصرح.
+- `GET /api/sync/customers?device=<device>&since=0`: استرجاع بيانات الجهاز المصرح.
+- `DELETE /api/sync/customers?device=<device>&uuid=<customer-uuid>`: حذف عميل واحد.
+- `DELETE /api/sync/customers?device=<device>`: حذف كل نسخة العملاء المرتبطة بالجهاز.
+
+طلبات الحذف تتطلب نفس إثبات ملكية الجهاز المستخدم للمزامنة. لا تستخدم معرف الجهاز وحده كتصريح. يحتفظ الخادم بسجل ملكية الجهاز بعد حذف العملاء لمنع جهاز آخر من الاستيلاء على مساحة المزامنة.
+
 ## مفتاح السيرفر
 
 `scripts/time-server-init.js` بيعمل المفتاح الخاص في `~/.foxcloud/time-server-key.pem`، وبيكتب المفتاح العام في `electron/security/time-server-public-key.js`.

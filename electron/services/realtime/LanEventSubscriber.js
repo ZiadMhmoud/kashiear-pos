@@ -20,12 +20,22 @@ const { logInfo } = require('../logInfo');
  */
 
 const WebSocket = require('ws');
+const tlsPin = require('../../security/tlsPin');
+const { configureSystemCertificateTrust } = require('../../security/tlsTrust');
+
+function samePin(a, b) {
+  return (a?.fingerprint256 || null) === (b?.fingerprint256 || null)
+    && (a?.pem || null) === (b?.pem || null);
+}
 
 class LanEventSubscriber {
   constructor() {
     this.ws = null;
     this.targetBaseUrl = null;
     this.wsUrl = null;
+    this.token = null;
+    this.pin = null;
+    this.deviceId = null;
     this.isConnected = false;
     this.reconnectAttempts = 0;
     this.reconnectTimer = null;
@@ -56,22 +66,41 @@ class LanEventSubscriber {
    * Start subscriber and connect to the Master LAN Server
    *
    * @param {string} baseUrl HTTPS or WSS address of Master LAN Server
+   * @param {Object} [options]
+   * @param {string|null} [options.token] Bearer session token for WebSocket upgrade auth
+   * @param {{ fingerprint256: string, pem: string }|null} [options.pin] Pinned server certificate
+   * @param {string|null} [options.deviceId] Stable client device ID
    */
-  start(baseUrl) {
+  start(baseUrl, options = {}) {
     const wsUrl = LanEventSubscriber.normalizeWsUrl(baseUrl);
     if (!wsUrl) {
       this.stop();
       return;
     }
 
-    // If already connected to the same URL, do nothing
-    if (this.wsUrl === wsUrl && this.isConnected && this.ws && this.ws.readyState === WebSocket.OPEN) {
+    const token = options.token || null;
+    const pin = options.pin?.pem && tlsPin.isValidFingerprint(options.pin.fingerprint256)
+      ? { fingerprint256: options.pin.fingerprint256, pem: options.pin.pem }
+      : null;
+    const deviceId = options.deviceId || null;
+
+    // If already connected to the same URL with the same credentials/pin, do nothing
+    if (this.wsUrl === wsUrl
+      && this.token === token
+      && this.deviceId === deviceId
+      && samePin(this.pin, pin)
+      && this.isConnected
+      && this.ws
+      && this.ws.readyState === WebSocket.OPEN) {
       return;
     }
 
     this.stop();
     this.targetBaseUrl = baseUrl;
     this.wsUrl = wsUrl;
+    this.token = token;
+    this.pin = pin;
+    this.deviceId = deviceId;
     this._isManuallyStopped = false;
     this.reconnectAttempts = 0;
 
@@ -87,19 +116,40 @@ class LanEventSubscriber {
     if (this._isManuallyStopped || !this.wsUrl) return;
 
     try {
-      this.ws = new WebSocket(this.wsUrl, {
-        rejectUnauthorized: false, // Allow local self-signed LAN certificates
+      const wsOptions = {
         handshakeTimeout: 5000,
-      });
+      };
+      if (this.token || this.deviceId) {
+        wsOptions.headers = {};
+        if (this.token) wsOptions.headers.Authorization = `Bearer ${this.token}`;
+        if (this.deviceId) wsOptions.headers['X-Device-Id'] = this.deviceId;
+      }
+      if (this.wsUrl.startsWith('wss://')) {
+        if (this.pin) {
+          const parsed = new URL(this.wsUrl);
+          wsOptions.ca = this.pin.pem;
+          wsOptions.rejectUnauthorized = true;
+          wsOptions.servername = tlsPin.serverName(parsed.hostname);
+          wsOptions.checkServerIdentity = tlsPin.buildVerifyIdentity(this.pin.fingerprint256);
+        } else {
+          configureSystemCertificateTrust();
+          wsOptions.rejectUnauthorized = true;
+        }
+      }
 
-      this.ws.on('open', () => {
+      const ws = new WebSocket(this.wsUrl, wsOptions);
+      this.ws = ws;
+
+      ws.on('open', () => {
+        if (ws._manuallyStopped || this.ws !== ws) return;
         this.isConnected = true;
         this.reconnectAttempts = 0;
         logInfo(`[LanEventSubscriber] ✅ Connected to Master Server WebSocket: ${this.wsUrl}`);
         this._dispatchInternal({ type: 'SUBSCRIBER_CONNECTED', data: { wsUrl: this.wsUrl } });
       });
 
-      this.ws.on('message', (message) => {
+      ws.on('message', (message) => {
+        if (ws._manuallyStopped || this.ws !== ws) return;
         try {
           const parsed = JSON.parse(message.toString('utf8'));
           this._handleIncomingEvent(parsed);
@@ -108,18 +158,36 @@ class LanEventSubscriber {
         }
       });
 
-      this.ws.on('close', () => {
+      ws.on('unexpected-response', (_req, res) => {
+        const statusCode = res?.statusCode;
+        res?.resume?.();
+        if (ws._manuallyStopped || this.ws !== ws) return;
+        this.isConnected = false;
+        this.ws = null;
+        if (statusCode === 401 || statusCode === 403) {
+          // Do not spin reconnects with a rejected/expired token; wait for login/refresh.
+          this._isManuallyStopped = true;
+          logWarn(`[LanEventSubscriber] WebSocket auth rejected (${statusCode})`);
+          this._dispatchInternal({ type: 'SUBSCRIBER_AUTH_FAILED', data: { statusCode } });
+          return;
+        }
+        this._scheduleReconnect();
+      });
+
+      ws.on('close', () => {
+        if (ws._manuallyStopped || this.ws !== ws) return;
         this.isConnected = false;
         if (!this._isManuallyStopped) {
           this._scheduleReconnect();
         }
       });
 
-      this.ws.on('error', (err) => {
+      ws.on('error', (err) => {
+        if (ws._manuallyStopped || this._isManuallyStopped) return;
         this.isConnected = false;
         logWarn(`[LanEventSubscriber] WebSocket error:`, err?.message || err);
       });
-    } catch (err) {
+    } catch {
       this.isConnected = false;
       this._scheduleReconnect();
     }
@@ -242,14 +310,19 @@ class LanEventSubscriber {
     }
 
     if (this.ws) {
-      try {
-        this.ws.terminate();
-      } catch {}
+      const ws = this.ws;
+      ws._manuallyStopped = true;
       this.ws = null;
+      try {
+        ws.terminate();
+      } catch {}
     }
 
     this.wsUrl = null;
     this.targetBaseUrl = null;
+    this.token = null;
+    this.pin = null;
+    this.deviceId = null;
   }
 
   /**

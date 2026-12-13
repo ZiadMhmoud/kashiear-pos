@@ -74,8 +74,9 @@ describe('Anti-CSRF Protection Module', () => {
   });
 
   describe('Origin and Referer Validation', () => {
-    test('trusts allowed origins such as packaged app origin (null) and Vite dev', () => {
-      expect(isOriginTrusted('null')).toBe(true);
+    test('trusts allowed Vite dev origins and rejects null origin', () => {
+      expect(isOriginTrusted('null')).toBe(false);
+      expect(isOriginTrusted('NULL')).toBe(false);
       expect(isOriginTrusted('http://localhost:5173')).toBe(true);
     });
 
@@ -103,6 +104,10 @@ describe('Anti-CSRF Protection Module', () => {
 
     test('rejects requests with Sec-Fetch-Site: cross-site', () => {
       expect(validateRequestOrigin({ headers: { 'sec-fetch-site': 'cross-site' } })).toBe(false);
+    });
+
+    test('rejects sandboxed cross-site Origin: null when Sec-Fetch-Site is cross-site', () => {
+      expect(validateRequestOrigin({ headers: { origin: 'null', 'sec-fetch-site': 'cross-site' } })).toBe(false);
     });
   });
 
@@ -183,6 +188,18 @@ describe('Anti-CSRF Protection Module', () => {
       const result = verifyCsrfRequest(req);
       expect(result.valid).toBe(true);
       expect(result.headerValidated).toBe(true);
+    });
+
+    test('rejects empty Bearer header and enforces CSRF token in strict mode', () => {
+      expect(verifyCsrfRequest({
+        method: 'POST',
+        headers: { authorization: 'Bearer   ', origin: 'http://localhost:5173' },
+      }).valid).toBe(false);
+
+      expect(verifyCsrfRequest({
+        method: 'POST',
+        headers: { 'x-requested-with': 'XMLHttpRequest', origin: 'http://localhost:5173' },
+      }, { strict: true }).valid).toBe(false);
     });
   });
 
@@ -282,7 +299,18 @@ describe('Anti-CSRF Protection Module', () => {
       expect(typeof responseData.csrfToken).toBe('string');
       expect(res.headers['X-CSRF-Token']).toBe(responseData.csrfToken);
       expect(res.headers['Set-Cookie']).toContain('XSRF-TOKEN=');
-      expect(res.headers['Set-Cookie']).toContain('SameSite=Lax');
+      expect(res.headers['Set-Cookie']).toContain('SameSite=Strict');
+
+      const httpsReq = { user: { id: 10 }, secure: true };
+      const httpsRes = {
+        headers: {},
+        setHeader(name, val) { this.headers[name] = val; },
+        getHeader(name) { return this.headers[name]; },
+        json() {},
+      };
+      csrfTokenHandler(httpsReq, httpsRes);
+      expect(httpsRes.headers['Set-Cookie']).toContain('SameSite=Strict');
+      expect(httpsRes.headers['Set-Cookie']).toContain('Secure');
     });
   });
 });

@@ -296,7 +296,6 @@ const MILLI_MSG = 'الكمية لا تزيد عن 3 أرقام بعد العل�
 const saleItemSchema = v.object({
   variantId: v.any(),
   quantity: v.number('الكمية غير صحيحة').refine(wholeMilli, MILLI_MSG).positive('الكمية يجب أن تكون أكبر من الصفر'),
-  unitPrice: v.number('سعر الوحدة غير صحيح').nonnegative('سعر الوحدة لا يمكن أن يكون سالباً'),
 });
 
 const createSaleSchema = v.object({
@@ -384,6 +383,7 @@ const addProductWithVariantSchema = v.object({
   stockQuantity: stockField(),
   barcode: productText(100),
   attributeValues: v.any().optional(),
+  kind: v.enum(['stock', 'menu']).optional(),
 });
 
 const updateProductSchema = v.object({
@@ -394,6 +394,7 @@ const updateProductSchema = v.object({
     categoryName: productText(60),
     imagePath: productText(500),
     reason: productText(200),
+    kind: v.enum(['stock', 'menu']).optional(),
   }),
 });
 
@@ -526,7 +527,6 @@ const createPurchaseSchema = v.object({
   supplierId: v.number('يجب اختيار المورد أو المصنع').positive('معرف المورد غير صالح'),
   invoiceNumber: v.string().optional().nullable(),
   items: v.array(purchaseItemSchema, 'يجب إضافة أصناف في فاتورة الشراء').min(1, 'فاتورة الشراء يجب أن تحتوي على صنف واحد على الأقل'),
-  totalAmount: v.number('إجمالي الفاتورة غير صحيح').nonnegative('إجمالي الفاتورة لا يمكن أن يكون سالباً').optional().nullable(),
   paidAmount: v.number('المبلغ المدفوع غير صحيح').nonnegative('المبلغ المدفوع لا يمكن أن يكون سالباً').optional().nullable(),
   dueDate: v.string().optional().nullable(),
   orderedAt: v.string().optional().nullable(),

@@ -125,7 +125,7 @@ const SCREEN_NAMES = {
 
 /**
  * خطوة "المنتجات" في شاشة نقطة البيع تختلف صياغتها حسب قطاع النشاط (profile key).
- * القطاعات: retail, maintenance, subscriptions_gym, grocery
+ * القطاعات: retail, subscriptions_gym, grocery
  */
 const POS_STEP_PRODUCTS_BY_SECTOR = {
   default: {
@@ -139,12 +139,6 @@ const POS_STEP_PRODUCTS_BY_SECTOR = {
     description:
       'الأصناف التي تبيعها تأتي من المخزون — أضف أصنافك وأسعارها وكمياتها هناك لتصبح جاهزة للبيع. واختر البائع في كل عملية لاحتساب عمولته.',
     action: { label: 'إدارة المخزون', page: 'products' },
-  },
-  maintenance: {
-    title: 'أضف الخدمات وقطع الغيار أولاً',
-    description:
-      'الخدمات وقطع الغيار التي تبيعها تأتي من قائمة المنتجات — أضفها بأسعارها لتصبح جاهزة للإضافة على الفاتورة. واختر الفني في كل عملية لاحتساب عمولته.',
-    action: { label: 'إدارة المنتجات', page: 'products' },
   },
   subscriptions_gym: {
     title: 'جهّز الباقات والاشتراكات أولاً',

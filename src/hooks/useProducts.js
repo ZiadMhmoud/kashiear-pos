@@ -32,9 +32,7 @@ export function useProducts() {
 
   // ----- Mutations -----
   const addProductMutation = useMutation({
-    mutationFn: async (newProduct) => {
-      await productsApi.addProductWithVariant(newProduct);
-    },
+    mutationFn: (newProduct) => productsApi.addProductWithVariant(newProduct),
     onSuccess: () => {
       queryClient.invalidateQueries({ queryKey: PRODUCTS_QUERY_KEY });
     },
@@ -95,10 +93,8 @@ export function useProducts() {
   // ----- Write helpers -----
   // They throw the server message (e.g. "no permission", "reason required") so the
   // screen can show it; a swallowed error looked like a save that silently failed.
-  const addProduct = async (data) => {
-    await addProductMutation.mutateAsync(data);
-    return true;
-  };
+  // Resolves to the new ids ({ productId, variantId }) so a screen can add more options to it.
+  const addProduct = async (data) => (await addProductMutation.mutateAsync(data)) || true;
 
   const addVariantsBulk = (productId, data) => addVariantsBulkMutation.mutateAsync({ productId, data });
 

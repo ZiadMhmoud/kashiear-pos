@@ -1,6 +1,7 @@
-const Database = require('better-sqlite3');
+const Database = require('better-sqlite3-multiple-ciphers');
 const path = require('node:path');
 const fs = require('node:fs');
+const { getDbKeyHex, hasDbKey, isPlaintextSqliteFile, openEncryptedDatabase } = require('../security/dbKey');
 
 /**
  * Reset / Zero Database Script
@@ -23,7 +24,10 @@ for (const dbPath of targetPaths) {
   console.log(`[معالجة] تصفير قاعدة البيانات: ${dbPath}`);
   let db;
   try {
-    db = new Database(dbPath);
+    const dir = path.dirname(dbPath);
+    db = !isPlaintextSqliteFile(dbPath) && hasDbKey(dir)
+      ? openEncryptedDatabase(dbPath, { keyHex: getDbKeyHex(dir) })
+      : new Database(dbPath);
     db.pragma('foreign_keys = OFF');
 
     // List of tables to empty completely

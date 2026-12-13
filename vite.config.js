@@ -21,12 +21,25 @@ const allowInlineScriptsInDev = {
   },
 };
 
-module.exports = defineConfig({
-  plugins: [react(), allowInlineScriptsInDev],
-  base: './',
-  build: {
-    outDir: 'dist',
-    emptyOutDir: true,
-    minify: 'esbuild',
-  },
+module.exports = defineConfig(({ command }) => {
+  let server;
+  if (command === 'serve') {
+    const { getOrCreateCert } = require('./electron/security/sslCert');
+    const { key, cert } = getOrCreateCert();
+    server = {
+      https: { key, cert },
+      port: 5173,
+    };
+  }
+
+  return {
+    plugins: [react(), allowInlineScriptsInDev],
+    base: './',
+    ...(server ? { server } : {}),
+    build: {
+      outDir: 'dist',
+      emptyOutDir: true,
+      minify: 'esbuild',
+    },
+  };
 });

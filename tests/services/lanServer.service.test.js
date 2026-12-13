@@ -218,14 +218,21 @@ describe('LAN Server Service (Multi-Terminal Master Hub)', () => {
     expect(blocked.headers['access-control-allow-origin']).toBeUndefined();
   });
 
-  test('preflight permits the Electron origin and rejects untrusted origins', async () => {
+  test('preflight permits approved dev origins and rejects null and untrusted origins', async () => {
     const allowed = await makeRequest('/api/health', {
+      method: 'OPTIONS',
+      headers: { Origin: 'http://localhost:5173', 'Access-Control-Request-Headers': 'authorization' },
+    });
+    expect(allowed.statusCode).toBe(204);
+    expect(allowed.headers['access-control-allow-origin']).toBe('http://localhost:5173');
+    expect(allowed.headers['access-control-allow-headers']).toContain('Authorization');
+
+    const blockedNull = await makeRequest('/api/health', {
       method: 'OPTIONS',
       headers: { Origin: 'null', 'Access-Control-Request-Headers': 'authorization' },
     });
-    expect(allowed.statusCode).toBe(204);
-    expect(allowed.headers['access-control-allow-origin']).toBe('null');
-    expect(allowed.headers['access-control-allow-headers']).toContain('Authorization');
+    expect(blockedNull.statusCode).toBe(403);
+    expect(blockedNull.headers['access-control-allow-origin']).toBeUndefined();
 
     const blocked = await makeRequest('/api/health', {
       method: 'OPTIONS',

@@ -1,14 +1,76 @@
 const { dialog, app } = require('electron');
-const Database = require('better-sqlite3');
+const Database = require('better-sqlite3-multiple-ciphers');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
 const path = require('node:path');
 const { db, dbPath, closeDatabase } = require('../database/db');
+const {
+  getDbKeyHex,
+  hasDbKey,
+  getPortableBackupKeyHex,
+  isPlaintextSqliteFile,
+  openEncryptedDatabase,
+  rekeyDatabaseFile,
+} = require('../security/dbKey');
+const { recordSecurityEvent } = require('../security/securityAudit');
 const { logError } = require('./logger.service');
 const legalBackup = require('./legalBackup.service');
+const mediaBackup = require('./mediaBackup.service');
 
-function verifyDatabase(filePath) {
-  const database = new Database(filePath, { readonly: true, fileMustExist: true });
+function getLocalDbKey() {
+  if (!dbPath || dbPath === ':memory:') return null;
+  const dir = path.dirname(dbPath);
+  return hasDbKey(dir) ? getDbKeyHex(dir) : null;
+}
+
+function openBackupDatabase(filePath, { readonly = false } = {}) {
+  let fileSize = 0;
+  try {
+    fileSize = fs.statSync(filePath).size;
+  } catch {}
+
+  if (isPlaintextSqliteFile(filePath) || (fileSize > 0 && fileSize < 4096)) {
+    const database = new Database(filePath, { readonly, fileMustExist: true });
+    try {
+      database.prepare('SELECT count(*) AS c FROM sqlite_master').get();
+      return { database, keyKind: 'plain', keyHex: null };
+    } catch (err) {
+      database.close();
+      throw err;
+    }
+  }
+
+  const candidates = [];
+  const localKey = getLocalDbKey();
+  if (localKey) candidates.push({ keyKind: 'local', keyHex: localKey });
+  candidates.push({ keyKind: 'portable', keyHex: getPortableBackupKeyHex() });
+
+  let lastError;
+  for (const candidate of candidates) {
+    let database;
+    try {
+      database = openEncryptedDatabase(filePath, {
+        keyHex: candidate.keyHex,
+        readonly,
+        fileMustExist: true,
+      });
+      database.prepare('SELECT count(*) AS c FROM sqlite_master').get();
+      return { database, keyKind: candidate.keyKind, keyHex: candidate.keyHex };
+    } catch (err) {
+      lastError = err;
+      if (database) {
+        try { database.close(); } catch {}
+      }
+    }
+  }
+
+  throw lastError || new Error('تعذر فتح ملف النسخة الاحتياطية: الملف تالف أو مشفر بمفتاح غير معروف');
+}
+
+function verifyDatabase(filePath, expectedKeyHex) {
+  const database = expectedKeyHex !== undefined
+    ? openEncryptedDatabase(filePath, { keyHex: expectedKeyHex, readonly: true, fileMustExist: true })
+    : openBackupDatabase(filePath, { readonly: true }).database;
   try {
     if (database.pragma('integrity_check', { simple: true }) !== 'ok') {
       throw new Error('ملف قاعدة البيانات تالف ولا يمكن استخدامه');
@@ -32,7 +94,7 @@ function quoteIdentifier(name) {
  * migrations recreate any the older backup legitimately lacks.
  */
 function sanitizeRestoreCandidate(candidatePath) {
-  const live = new Database(dbPath, { readonly: true, fileMustExist: true });
+  const { database: live } = openBackupDatabase(dbPath, { readonly: true });
   let liveVersion;
   let knownObjects;
   try {
@@ -44,7 +106,7 @@ function sanitizeRestoreCandidate(candidatePath) {
     live.close();
   }
 
-  const candidate = new Database(candidatePath, { fileMustExist: true });
+  const { database: candidate, keyKind, keyHex } = openBackupDatabase(candidatePath);
   try {
     const tables = new Set(candidate.prepare("SELECT name FROM sqlite_master WHERE type = 'table'").all().map((r) => r.name));
     if (REQUIRED_TABLES.some((table) => !tables.has(table))) {
@@ -60,6 +122,7 @@ function sanitizeRestoreCandidate(candidatePath) {
         candidate.exec(`DROP ${type === 'view' ? 'VIEW' : 'TRIGGER'} IF EXISTS ${quoteIdentifier(name)}`);
       }
     }
+    return { keyKind, keyHex };
   } finally {
     candidate.close();
   }
@@ -117,12 +180,36 @@ function removeDatabaseSidecars() {
 
 const mediaDir = () => path.join(path.dirname(dbPath), 'media');
 
-async function backupToFile(filePath) {
+async function backupToFile(filePath, { portable = false } = {}) {
   const tempPath = makeTempPath(filePath, 'backup');
   try {
-    await db.backup(tempPath);
-    verifyDatabase(tempPath);
+    const localKey = getLocalDbKey();
+    const useVacuum = Boolean(localKey && typeof db.prepare === 'function');
+    if (useVacuum) {
+      db.prepare('VACUUM INTO ?').run(tempPath);
+    } else {
+      await db.backup(tempPath);
+    }
+
+    let verifyKey = useVacuum ? localKey : undefined;
+    if (portable && useVacuum) {
+      const portableKey = getPortableBackupKeyHex();
+      rekeyDatabaseFile(tempPath, localKey, portableKey);
+      verifyKey = portableKey;
+    }
+
+    verifyDatabase(tempPath, verifyKey);
     replaceFileAtomically(tempPath, filePath);
+    if (dbPath && dbPath !== ':memory:') {
+      recordSecurityEvent({
+        event: 'db_backup_created',
+        title: `تم إنشاء نسخة احتياطية ${useVacuum ? 'مشفرة' : ''} لقاعدة البيانات`,
+        severity: 'info',
+        details: { target: path.basename(filePath), portable: Boolean(portable), encrypted: useVacuum },
+        userDataDir: path.dirname(dbPath),
+        queueForDb: false,
+      });
+    }
   } catch (error) {
     if (fs.existsSync(tempPath)) {
       try {
@@ -150,9 +237,12 @@ async function backupNow(destFilePath) {
     // If the user cancelled the dialog (or destFilePath was falsy), signal cancellation.
     if (!savePath) return { success: false, canceled: true, filePath: null, path: null };
 
-    await backupToFile(savePath);
-    // Photos and signatures are files next to the database; a backup without them restores with empty pictures.
-    if (fs.existsSync(mediaDir())) fs.cpSync(mediaDir(), `${savePath}.media`, { recursive: true });
+    await backupToFile(savePath, { portable: true });
+    // The portable database key also seals the media sidecar, while old plaintext sidecars remain restorable.
+    if (fs.existsSync(mediaDir())) {
+      const key = Buffer.from(getPortableBackupKeyHex(), 'hex');
+      await mediaBackup.createEncryptedMediaBackup(mediaDir(), `${savePath}.media`, key);
+    }
     // Case documents and the id of their key go beside the backup (the key itself never does).
     const legal = legalBackup.backupBeside(savePath);
     if (legal.success === false) logError('BackupLegalDocuments', new Error(legal.message));
@@ -208,10 +298,14 @@ async function restoreDatabase(sourceFilePath, { recoveryKey } = {}) {
     restoreTempPath = makeTempPath(dbPath, 'restore');
     copyAndSync(sourceFilePath, restoreTempPath);
     verifyDatabase(restoreTempPath);
-    sanitizeRestoreCandidate(restoreTempPath);
+    const candidateInfo = sanitizeRestoreCandidate(restoreTempPath);
 
     if (!fs.existsSync(dbPath)) {
       throw new Error('ملف قاعدة البيانات الحالية غير موجود لإنشاء نسخة طوارئ');
+    }
+    const localKey = getLocalDbKey();
+    if (localKey && candidateInfo.keyKind !== 'local') {
+      rekeyDatabaseFile(restoreTempPath, candidateInfo.keyHex, localKey);
     }
     emergencyBackupPath = `${dbPath}.before-restore-${Date.now()}-${crypto.randomUUID()}.bak`;
     await backupToFile(emergencyBackupPath);
@@ -224,7 +318,10 @@ async function restoreDatabase(sourceFilePath, { recoveryKey } = {}) {
     removeDatabaseSidecars();
     verifyDatabase(dbPath);
     try {
-      if (fs.existsSync(`${sourceFilePath}.media`)) fs.cpSync(`${sourceFilePath}.media`, mediaDir(), { recursive: true, force: false });
+      if (fs.existsSync(`${sourceFilePath}.media`)) {
+        const key = Buffer.from(getPortableBackupKeyHex(), 'hex');
+        await mediaBackup.restoreMediaBackup(`${sourceFilePath}.media`, mediaDir(), key);
+      }
     } catch (mediaError) {
       logError('RestoreMedia', mediaError);
     }
@@ -237,6 +334,15 @@ async function restoreDatabase(sourceFilePath, { recoveryKey } = {}) {
     // The restored revoked_tokens table is older than the live one, so logged-out
     // tokens could work again: rotate the secret so everyone signs in afresh.
     require('./session.service').rotateSecret();
+    if (dbPath && dbPath !== ':memory:') {
+      recordSecurityEvent({
+        event: 'db_restore_completed',
+        title: 'تمت استعادة قاعدة البيانات وإعادة تشفيرها بمفتاح الجهاز',
+        severity: 'warning',
+        details: { source: path.basename(sourceFilePath), sourceKeyKind: candidateInfo.keyKind },
+        userDataDir: path.dirname(dbPath),
+      });
+    }
 
     app.relaunch();
     app.exit(0);
@@ -245,6 +351,15 @@ async function restoreDatabase(sourceFilePath, { recoveryKey } = {}) {
     // Before anything was replaced: the screen asks for the key (or shows why the server refused) and tries again.
     if (error.code === 'RECOVERY_KEY_REQUIRED' || error.name === 'LegalCloudError') throw error;
     logError('RestoreDatabase', error);
+    if (dbPath && dbPath !== ':memory:') {
+      recordSecurityEvent({
+        event: 'db_restore_rejected',
+        title: 'تم رفض أو فشل استعادة نسخة احتياطية لقاعدة البيانات',
+        severity: 'warning',
+        details: { source: sourceFilePath ? path.basename(sourceFilePath) : null, error: error.message },
+        userDataDir: path.dirname(dbPath),
+      });
+    }
     if (restoreTempPath && fs.existsSync(restoreTempPath)) {
       try {
         fs.unlinkSync(restoreTempPath);
@@ -312,9 +427,10 @@ async function autoBackupDaily() {
   const dateKey = new Date().toISOString().slice(0, 10);
   const backupPath = path.join(backupsDir, `kashiear-daily-${dateKey}.db`);
 
-  if (fs.existsSync(backupPath)) {
+  const localKey = getLocalDbKey();
+  if (fs.existsSync(backupPath) && !(localKey && isPlaintextSqliteFile(backupPath))) {
     try {
-      verifyDatabase(backupPath);
+      verifyDatabase(backupPath, localKey || undefined);
       return { success: true, skipped: true, filePath: backupPath, external: syncExternalBackup(backupPath) };
     } catch (error) {
       logError('VerifyExistingDailyBackup', error);

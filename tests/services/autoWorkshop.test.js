@@ -543,3 +543,56 @@ describe('طباعة عرض السعر', () => {
     expect(html).toContain('موافقة العميل');
   });
 });
+
+describe('القفل التفاؤلي (version)، سجل تغييرات الحالة (history)، ومنع التكرار (idempotency)', () => {
+  test('اتنين يعدلوا نفس العربية أو أمر الشغل بعمود version: التاني يتمنع لو معاه نسخة قديمة', () => {
+    expect(vehicle.version).toBe(1);
+    const v1 = svc.updateVehicle(vehicle.id, { make: 'كيا', model: 'سيراتو', color: 'أبيض', version: vehicle.version });
+    expect(v1.version).toBe(2);
+    expect(() => svc.updateVehicle(vehicle.id, { make: 'كيا', model: 'سيراتو', color: 'أسود', version: 1 })).toThrow('مستخدم آخر');
+
+    const o = open();
+    expect(o.version).toBe(1);
+    const o2 = svc.updateOrder(o.id, { mechanic: 'م. أحمد', version: 1 });
+    expect(o2.version).toBe(2);
+    expect(() => svc.updateOrder(o.id, { mechanic: 'م. طارق', version: 1 })).toThrow('مستخدم آخر');
+  });
+
+  test('بيمنع القفز من استلام إلى تم التسليم وبيسجل مين غيّر الحالة في history داخل نفس الـ transaction', () => {
+    const o = open();
+    expect(svc.getAllowedTransitions('received')).toEqual(['diagnosing', 'in_progress', 'cancelled']);
+    expect(() => svc.setStatus(o.id, 'delivered')).toThrow('مش مسموح');
+    expect(() => svc.setStatus(o.id, 'ready')).toThrow('مش مسموح');
+
+    const updated = svc.setStatus(o.id, 'diagnosing', { actor: { id: 42, name: 'م. كريم', source: 'staff' } });
+    expect(updated.status).toBe('diagnosing');
+    expect(updated.status_history).toEqual(expect.arrayContaining([
+      expect.objectContaining({ from_status: null, to_status: 'received' }),
+      expect.objectContaining({ from_status: 'received', to_status: 'diagnosing', changed_by: 42, changed_by_name: 'م. كريم' }),
+    ]));
+
+    // Transaction atomicity: bad stale version does not change status OR leave a partial history row
+    expect(() => svc.setStatus(o.id, 'in_progress', { version: 1, actor: { id: 7, name: 'م. سامح' } })).toThrow('مستخدم آخر');
+    const after = svc.getOrder(o.id);
+    expect(after.status).toBe('diagnosing');
+    expect(after.status_history.filter((h) => h.to_status === 'in_progress')).toHaveLength(0);
+  });
+
+  test('مفتاح منع التكرار (idempotencyKey) بيمنع تسجيل عمليتين مع ضغطة مزدوجة', () => {
+    const o1 = svc.openOrder({ vehicle_id: vehicle.id, odometer_in: vehicle.odometer + 500, complaint: 'فحص دوري', idempotencyKey: 'open_wo_unique_1' });
+    const o2 = svc.openOrder({ vehicle_id: vehicle.id, odometer_in: vehicle.odometer + 500, complaint: 'فحص دوري', idempotencyKey: 'open_wo_unique_1' });
+    expect(o2.id).toBe(o1.id);
+
+    const lineKey = 'add_line_unique_1';
+    const first = svc.addLine(o1.id, { kind: 'labor', description: 'تغيير زيت', quantity: 1, unit_price: 200, idempotencyKey: lineKey });
+    const second = svc.addLine(o1.id, { kind: 'labor', description: 'تغيير زيت', quantity: 1, unit_price: 200, idempotencyKey: lineKey });
+    expect(second.id).toBe(first.id);
+    expect(svc.getOrder(o1.id).lines).toHaveLength(1);
+
+    const stKey = 'status_unique_1';
+    const s1 = svc.setStatus(o1.id, 'diagnosing', { idempotencyKey: stKey });
+    const s2 = svc.setStatus(o1.id, 'diagnosing', { idempotencyKey: stKey });
+    expect(s2.status).toBe(s1.status);
+    expect(svc.getOrder(o1.id).status_history.filter((h) => h.to_status === 'diagnosing')).toHaveLength(1);
+  });
+});

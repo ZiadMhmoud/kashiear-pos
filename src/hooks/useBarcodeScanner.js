@@ -110,10 +110,18 @@ function useBarcodeScanner(onScan, options = {}) {
       }
     }
 
+    function handleMobileBarcode(event) {
+      const cleanCode = normalizeBarcodeText(event?.detail?.barcode);
+      if (!cleanCode) return;
+      onScanRef.current(cleanCode, { source: 'mobile', ...(event.detail || {}) });
+    }
+
     // الاستماع في مرحلة Capture لضمان التقاط المفاتيح قبل أي معالجات فرعية
     window.addEventListener('keydown', handleKeyDown, true);
+    window.addEventListener('mobile-scanner:barcode', handleMobileBarcode);
     return () => {
       window.removeEventListener('keydown', handleKeyDown, true);
+      window.removeEventListener('mobile-scanner:barcode', handleMobileBarcode);
       clearTimeout(resetTimerRef.current);
     };
   }, [enabled, minChars, clearActiveInputOnScan]);

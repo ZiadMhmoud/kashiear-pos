@@ -35,6 +35,12 @@ const PROTECTED_KEYS = new Set([
   'delivery_inbox_token',
   // Claims this device's cloud customer store before activation (cloudCustomerSync.service.js).
   'cloud_customer_sync_key',
+  'cloud_customer_sync_consent_version',
+  'cloud_customer_sync_consent_accepted_at',
+  'cloud_customer_sync_consent_accepted_by',
+  'cloud_customer_sync_consent_revocation_pending',
+  'cloud_customer_sync_consent_revoked_at',
+  'cloud_customer_sync_consent_revoked_by',
   // ETA e-invoice API secret (electron/services/einvoice/config.js): written and
   // read only through the e-invoice screen, never echoed back to the renderer.
   'eta_client_secret',

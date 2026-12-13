@@ -84,6 +84,34 @@ describe('rateLimiter (Redis implementation)', () => {
       .resolves.toEqual({ allowed: false, retryAfterMs: 12345 });
   });
 
+  test('checkRateLimitWithInfo returns remaining quota and applies X-RateLimit headers via Redis', async () => {
+    const { checkRateLimitWithInfo, applyRateLimitHeaders } = require('../../electron/services/rateLimiter');
+    mockIncr.mockResolvedValueOnce(1);
+    const info = await checkRateLimitWithInfo('quota:ip:1', { max: 10, windowMs: 60000 });
+    expect(info).toEqual({ allowed: true, limit: 10, remaining: 9, resetMs: 60000 });
+
+    const headers = {};
+    applyRateLimitHeaders({ setHeader: (k, v) => { headers[k] = v; } }, info);
+    expect(headers['X-RateLimit-Limit']).toBe('10');
+    expect(headers['X-RateLimit-Remaining']).toBe('9');
+    expect(Number(headers['X-RateLimit-Reset'])).toBeGreaterThan(0);
+
+    mockIncr.mockResolvedValueOnce(11);
+    const blocked = await checkRateLimitWithInfo('quota:ip:1', { max: 10, windowMs: 60000 });
+    expect(blocked.allowed).toBe(false);
+    expect(blocked.remaining).toBe(0);
+  });
+
+  test('checkSyncRateLimit hashes device identifier and enforces sync push quota', async () => {
+    const { checkSyncRateLimit, SYNC_PUSH_MAX_REQUESTS } = require('../../electron/services/rateLimiter');
+    mockIncr.mockResolvedValueOnce(1);
+    const allowed = await checkSyncRateLimit('fsk_secret_device_key');
+    expect(allowed.allowed).toBe(true);
+    expect(allowed.limit).toBe(SYNC_PUSH_MAX_REQUESTS);
+    expect(mockIncr.mock.calls[0][0]).toMatch(/^rl:sync:[a-f0-9]{64}$/);
+    expect(mockIncr.mock.calls[0][0]).not.toContain('fsk_secret_device_key');
+  });
+
   test('allows five attempts per action, then expires the block after forty seconds', async () => {
     mockEval.mockRejectedValueOnce(new Error('Redis unavailable'));
     const identity = 'user:rolling-window-test';
@@ -125,11 +153,23 @@ describe('rateLimiter (Redis implementation)', () => {
     expect(mockEval).not.toHaveBeenCalled();
   });
 
-  test('does not apply write-action limits to creating a sale', async () => {
+  test('does not apply write-action limits to creating a sale or sync push', async () => {
     const { checkRequestActionRateLimit } = require('../../electron/services/rateLimiter');
     await expect(checkRequestActionRateLimit({ method: 'POST', url: '/api/sales/create' }, 7))
       .resolves.toBeNull();
+    await expect(checkRequestActionRateLimit({ method: 'POST', url: '/api/sync/push' }))
+      .resolves.toBeNull();
     expect(mockEval).not.toHaveBeenCalled();
+  });
+
+  test('checkRateLimitWithInfo enforces quota in memory fallback when Redis is unavailable', async () => {
+    const { checkRateLimitWithInfo } = require('../../electron/services/rateLimiter');
+    const first = await checkRateLimitWithInfo('mem:quota:1', { max: 2, windowMs: 60000 });
+    const second = await checkRateLimitWithInfo('mem:quota:1', { max: 2, windowMs: 60000 });
+    const third = await checkRateLimitWithInfo('mem:quota:1', { max: 2, windowMs: 60000 });
+    expect(first).toMatchObject({ allowed: true, limit: 2, remaining: 1 });
+    expect(second).toMatchObject({ allowed: true, limit: 2, remaining: 0 });
+    expect(third).toMatchObject({ allowed: false, limit: 2, remaining: 0 });
   });
 
   test('caps concurrent requests and releases slots only once', () => {

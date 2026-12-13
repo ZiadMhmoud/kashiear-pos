@@ -34,9 +34,19 @@ function rotateIfLarge(logFile) {
   }
 }
 
+// Keys and tokens must never reach the log file or console.
+const SECRET_PATTERNS = [
+  [/(Bearer\s+)[A-Za-z0-9._~+/=-]{8,}/gi, '$1[REDACTED]'],
+  [/\b(sk|pk|rk|xox[bap]|ghp|gho|AIza)[-_A-Za-z0-9]{16,}/g, '[REDACTED]'],
+  [/(["']?(?:api[_-]?key|api[_-]?secret|secret|token|password|authorization|x-api-key)["']?\s*[:=]\s*["']?)[^"'\s,&}]{4,}/gi, '$1[REDACTED]'],
+];
+function redact(text) {
+  return SECRET_PATTERNS.reduce((out, [re, to]) => out.replace(re, to), String(text));
+}
+
 function logError(context, err) {
   const timestamp = new Date().toISOString();
-  const message = `[${timestamp}] [${context}] ${err instanceof Error ? err.stack : String(err)}\n`;
+  const message = `[${timestamp}] [${context}] ${redact(err instanceof Error ? err.stack : String(err))}\n`;
   try {
     const logFile = getLogFile();
     rotateIfLarge(logFile);
@@ -55,7 +65,7 @@ function logError(context, err) {
 // Non-fatal problems: kept in the same rotating log file, but not forwarded to the error reporter.
 function logWarn(context, detail) {
   const text = detail === undefined ? '' : ` ${detail instanceof Error ? detail.message : (typeof detail === 'string' ? detail : JSON.stringify(detail))}`;
-  const message = `[${new Date().toISOString()}] [WARN] ${context}${text}\n`;
+  const message = redact(`[${new Date().toISOString()}] [WARN] ${context}${text}\n`);
   try {
     const logFile = getLogFile();
     rotateIfLarge(logFile);
@@ -63,7 +73,7 @@ function logWarn(context, detail) {
   } catch {
     // best effort
   }
-  console.warn(...(detail === undefined ? [context] : [context, detail]));
+  console.warn(message.trimEnd());
 }
 
-module.exports = { logError, logWarn, MAX_LOG_BYTES };
+module.exports = { logError, logWarn, redact, MAX_LOG_BYTES };

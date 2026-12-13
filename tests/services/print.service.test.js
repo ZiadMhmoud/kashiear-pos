@@ -215,6 +215,13 @@ describe('print.service ESC/POS', () => {
       expect.objectContaining({ silent: true, deviceName: 'Thermal Printer' }),
       expect.any(Function)
     );
+    expect(BrowserWindow).toHaveBeenCalledWith(expect.objectContaining({
+      webPreferences: expect.objectContaining({
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      }),
+    }));
     expect(mockExecFile).toHaveBeenCalledTimes(2);
     const receiptHtml = decodeURIComponent(loadURL.mock.calls[0][0].split(',')[1]);
     expect(receiptHtml).toContain('width: 58mm');
@@ -250,6 +257,13 @@ describe('print.service ESC/POS', () => {
       expect.objectContaining({ silent: true, deviceName: 'Thermal Printer' }),
       expect.any(Function)
     );
+    expect(BrowserWindow).toHaveBeenCalledWith(expect.objectContaining({
+      webPreferences: expect.objectContaining({
+        nodeIntegration: false,
+        contextIsolation: true,
+        sandbox: true,
+      }),
+    }));
     expect(mockExecFile).toHaveBeenCalledTimes(2);
     expect(mockExecFile.mock.calls.map(([command]) => command)).toEqual(['lpr', 'lpr']);
   });

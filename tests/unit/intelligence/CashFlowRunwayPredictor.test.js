@@ -3,6 +3,12 @@
 const Database = require('better-sqlite3');
 const CashFlowRunwayPredictor = require('../../../electron/services/intelligence/CashFlowRunwayPredictor');
 
+function dateDaysAgo(daysAgo) {
+  const date = new Date();
+  date.setUTCDate(date.getUTCDate() - daysAgo);
+  return `${date.toISOString().slice(0, 10)} 12:00:00`;
+}
+
 describe('CashFlowRunwayPredictor', () => {
   let db;
   let predictor;
@@ -55,7 +61,7 @@ describe('CashFlowRunwayPredictor', () => {
 
     // 5 active days of sales: 1,000 EGP / day
     for (let day = 1; day <= 5; day++) {
-      const dStr = `2026-11-0${day} 12:00:00`;
+      const dStr = dateDaysAgo(5 - day);
       db.prepare('INSERT INTO sales (total_amount, created_at) VALUES (1000, ?)').run(dStr);
       // Expenses: 200 EGP / day => Net daily inflow = 800 EGP / day
       db.prepare('INSERT INTO shift_expenses (amount, created_at) VALUES (200, ?)').run(dStr);
@@ -84,7 +90,7 @@ describe('CashFlowRunwayPredictor', () => {
   it('returns healthy status when daily net flow is positive with no impending deficit', () => {
     db.prepare('INSERT INTO shifts (id, actual_cash) VALUES (1, 10000)').run();
     for (let day = 1; day <= 5; day++) {
-      const dStr = `2026-11-0${day} 12:00:00`;
+      const dStr = dateDaysAgo(5 - day);
       db.prepare('INSERT INTO sales (total_amount, created_at) VALUES (2000, ?)').run(dStr);
       db.prepare('INSERT INTO shift_expenses (amount, created_at) VALUES (500, ?)').run(dStr);
     }

@@ -165,9 +165,12 @@ function registerCRMHandlers() {
   ));
   safeHandle('crm:anonymizeCustomer', (event, customerId) => {
     authService.requireAdmin();
-    const result = advancedCRM.anonymizeCustomer(customerId, userId());
-    crmAttachments.removeRecordAttachments('customer', Number(customerId));
-    return result;
+    const cloudCustomerSync = require('../services/cloudCustomerSync.service');
+    return cloudCustomerSync.deleteCustomerFromCloud(customerId).then(() => {
+      const result = advancedCRM.anonymizeCustomer(customerId, userId());
+      crmAttachments.removeRecordAttachments('customer', Number(customerId));
+      return result;
+    });
   });
   safeHandle('crm:createCustomField', (event, data) => advancedCRM.createCustomField(data));
   safeHandle('crm:getCustomFields', (event, entityType) => advancedCRM.getCustomFields(entityType));

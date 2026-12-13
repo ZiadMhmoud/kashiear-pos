@@ -52,6 +52,7 @@ const SECTION_MODULES = [
   [/^Adaptive Intelligence/, 'ai'],
   [/^Egyptian e-invoice/, 'einvoice'],
   [/^Webhooks/, 'webhooks'],
+  [/^Mobile Camera Scanner/, 'mobileScanner'],
 ];
 
 // Reads the exposeInMainWorld('electronAPI', {...}) object and groups its keys by section.

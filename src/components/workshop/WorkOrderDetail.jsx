@@ -1,4 +1,4 @@
-import { Fragment, useCallback, useEffect, useMemo, useState } from 'react';
+import { Fragment, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import * as workshopApi from '../../api/enterprise.js';
 import { getAllProductsWithVariants } from '../../api/products.js';
 import LineIcon from '../icons/LineIcons.jsx';
@@ -8,6 +8,7 @@ import MacSheet from './MacSheet.jsx';
 import CustomerTrackingCard from './CustomerTrackingCard.jsx';
 import { getAllSuppliersWithStats } from '../../api/purchases.js';
 import { openWhatsapp } from '../../utils/whatsapp.js';
+import { makeIdempotencyKey } from '../../utils/idempotencyKey.js';
 import * as salesApi from '../../api/sales.js';
 import * as printingApi from '../../api/printing.js';
 import INTAKE from '../../../shared/vehicleIntake.json';
@@ -48,22 +49,26 @@ export default function WorkOrderDetail({ orderId, mechanics = [], onBack, onCha
   const [profit, setProfit] = useState(null);
   const [sheet, setSheet] = useState(null); // 'order' | 'collect' | { po: id }
   const [presets, setPresets] = useState([]); // the workshop's own price list of common jobs
+  const [diagnosisDraft, setDiagnosisDraft] = useState('');
+  const actLockRef = useRef(false);
+  const nextIdemKey = (op) => makeIdempotencyKey(op, orderId);
 
   const load = useCallback(async () => {
     try {
       const [o, c, pr] = await Promise.all([workshopApi.getWorkOrder(orderId), workshopApi.getVehicleCheckIn(orderId).catch(() => null), workshopApi.getOrderProfit(orderId).catch(() => null)]);
-      setOrder(o); setIntake(c?.intake || null); setProfit(pr); setError('');
+      setOrder(o); setDiagnosisDraft(o?.diagnosis || ''); setIntake(c?.intake || null); setProfit(pr); setError('');
     } catch (err) { setError(err.message || 'تعذر تحميل أمر الشغل'); }
   }, [orderId]);
   useEffect(() => { load(); }, [load]);
   useEffect(() => { workshopApi.getLaborPresets().then((list) => setPresets(Array.isArray(list) ? list : [])).catch(() => setPresets([])); }, []);
   useEffect(() => { getAllProductsWithVariants().then((p) => setProducts(Array.isArray(p) ? p : [])).catch(() => setProducts([])); }, []);
 
-  // Runs one change, then reloads. The server stays the judge of what is allowed.
+  // Runs one change cleanly with synchronous double-click lock, then reloads.
   async function act(fn, done) {
-    if (busy) return;
+    if (actLockRef.current || busy) return;
+    actLockRef.current = true;
     setBusy(true);
-    try { await fn(); if (done) notify?.(done); await load(); onChanged?.(); } catch (err) { notify?.(err.message || 'تعذر تنفيذ العملية', 'danger'); } finally { setBusy(false); }
+    try { await fn(); if (done) notify?.(done); await load(); onChanged?.(); } catch (err) { notify?.(err.message || 'تعذر تنفيذ العملية', 'danger'); await load(); } finally { actLockRef.current = false; setBusy(false); }
   }
 
   const matches = useMemo(() => {
@@ -84,18 +89,24 @@ export default function WorkOrderDetail({ orderId, mechanics = [], onBack, onCha
   const parts = order.lines.filter((l) => l.kind === 'part');
   const step = STEPS.findIndex(([k]) => k === order.status);
   const fuel = intake ? INTAKE.fuel[intake.fuel_level] : null;
-  const addPart = ({ v }) => { setPartQuery(''); act(() => workshopApi.addWorkOrderLine(order.id, { kind: 'part', variant_id: v.id, quantity: 1 })); };
+  const addPart = ({ v }) => { setPartQuery(''); const idempotencyKey = nextIdemKey('part'); act(() => workshopApi.addWorkOrderLine(order.id, { kind: 'part', variant_id: v.id, quantity: 1, idempotencyKey })); };
   const isOwner = Boolean(profit && !profit.hidden); // the owner (or purchasing right) sees costs, price lists and purchase orders
-  const addLabor = (description, price, hours = 1) => { setMenu(false); setCustom(null); act(() => workshopApi.addWorkOrderLine(order.id, { kind: 'labor', description, quantity: hours, unit_price: price })); };
+  const addLabor = (description, price, hours = 1) => { setMenu(false); setCustom(null); const idempotencyKey = nextIdemKey('labor'); act(() => workshopApi.addWorkOrderLine(order.id, { kind: 'labor', description, quantity: hours, unit_price: price, idempotencyKey })); };
   const savePresets = async (list) => { try { setPresets(await workshopApi.saveLaborPresets(list)); } catch (err) { notify?.(err.message || 'تعذر حفظ قائمة الخدمات', 'danger'); } };
-  const submitCustom = async (e) => {
+  const submitCustom = (e) => {
     e.preventDefault();
-    if (!custom.description.trim()) return;
+    if (actLockRef.current || busy || !custom.description.trim()) return;
     const description = custom.description.trim();
-    if (custom.save && isOwner && !presets.some((p) => p.description.toLowerCase() === description.toLowerCase())) {
-      await savePresets([...presets, { description, price: Number(custom.price) || 0, hours: Number(custom.hours) || 1 }]);
-    }
-    addLabor(description, Number(custom.price) || 0, Number(custom.hours) || 1);
+    const hours = Number(custom.hours) || 1;
+    const price = Number(custom.price) || 0;
+    const shouldSavePreset = Boolean(custom.save && isOwner && !presets.some((p) => p.description.toLowerCase() === description.toLowerCase()));
+    const idempotencyKey = nextIdemKey('labor');
+    setMenu(false);
+    setCustom(null);
+    act(async () => {
+      if (shouldSavePreset) await savePresets([...presets, { description, price, hours }]);
+      await workshopApi.addWorkOrderLine(order.id, { kind: 'labor', description, quantity: hours, unit_price: price, idempotencyKey });
+    });
   };
   const waiting = order.pending_parts_order;
   const missing = parts.filter((l) => stock(l).tone === 'bad').length;
@@ -121,15 +132,25 @@ export default function WorkOrderDetail({ orderId, mechanics = [], onBack, onCha
         <div className="wod-note"><span>شكوى العميل</span><p>{order.complaint || 'لا توجد شكوى مسجلة'}</p></div>
         <div className="wod-side">
           <label className="wod-mech"><span>الفني المسؤول</span>
-            <select value={order.mechanic || ''} disabled={!open || busy} onChange={(e) => act(() => workshopApi.updateWorkOrder(order.id, { mechanic: e.target.value }))}>
+            <select value={order.mechanic || ''} disabled={!open || busy} onChange={(e) => act(() => workshopApi.updateWorkOrder(order.id, { mechanic: e.target.value, version: order.version }))}>
               <option value="">غير مُسند</option>
               {[...new Set([order.mechanic, ...mechanics].filter(Boolean))].map((m) => <option key={m} value={m}>{m}</option>)}
             </select>
           </label>
           <label className="wod-mech"><span>الضمان (يوم)</span>
             <input type="number" min="0" max="3650" step="1" defaultValue={order.warranty_days || 0} key={`w${order.warranty_days || 0}`} disabled={!open || busy} aria-label="مدة الضمان بالأيام"
-              onBlur={(e) => { const days = Math.max(0, Math.trunc(Number(e.target.value) || 0)); if (days !== Number(order.warranty_days || 0)) act(() => workshopApi.updateWorkOrder(order.id, { warranty_days: days })); }} />
+              onBlur={(e) => { const days = Math.max(0, Math.trunc(Number(e.target.value) || 0)); if (days !== Number(order.warranty_days || 0)) act(() => workshopApi.updateWorkOrder(order.id, { warranty_days: days, version: order.version })); }} />
             {order.warranty_until && <small>الضمان لحد {new Date(`${order.warranty_until}T00:00:00`).toLocaleDateString('ar-EG', { day: 'numeric', month: 'long', year: 'numeric' })}</small>}
+          </label>
+          <label className="wod-mech"><span>ميعاد التسليم المتوقع</span>
+            <input
+              type="datetime-local"
+              defaultValue={order.expected_delivery_at ? String(order.expected_delivery_at).replace(' ', 'T').slice(0, 16) : ''}
+              key={`d${order.expected_delivery_at || ''}`}
+              disabled={!open || busy}
+              aria-label="ميعاد التسليم المتوقع"
+              onBlur={(e) => { const val = e.target.value || ''; const cur = order.expected_delivery_at ? String(order.expected_delivery_at).replace(' ', 'T').slice(0, 16) : ''; if (val !== cur) act(() => workshopApi.updateWorkOrder(order.id, { expected_delivery_at: val || null, version: order.version }), 'تم حفظ ميعاد التسليم'); }}
+            />
           </label>
           <button type="button" className="wk-btn" onClick={() => workshopApi.printVehicleCheckIn(order.id).catch((err) => notify?.(err.message || 'تعذرت الطباعة', 'danger'))}><LineIcon name="printer" size={18} /> طباعة أمر الشغل</button>
         </div>
@@ -152,6 +173,33 @@ export default function WorkOrderDetail({ orderId, mechanics = [], onBack, onCha
 
       <div className="wod-body">
         <div className="wod-main">
+          <section className="wk-card wod-card wod-diag" aria-label="الأعطال المكتشفة والتشخيص">
+            <header>
+              <h2>الأعطال المكتشفة والتشخيص</h2>
+              {open && diagnosisDraft !== (order.diagnosis || '') && (
+                <button type="button" className="wk-btn is-primary" disabled={busy} onClick={() => act(() => workshopApi.updateWorkOrder(order.id, { diagnosis: diagnosisDraft, version: order.version }), 'تم حفظ الأعطال المكتشفة')}>حفظ الأعطال</button>
+              )}
+            </header>
+            {open ? (
+              <textarea
+                rows={3}
+                maxLength={2000}
+                placeholder="اكتب الأعطال المكتشفة (كل عطل في سطر ليظهر للعميل في صفحة المتابعة)"
+                aria-label="الأعطال المكتشفة"
+                value={diagnosisDraft}
+                disabled={busy}
+                onChange={(e) => setDiagnosisDraft(e.target.value)}
+                onBlur={() => {
+                  if (diagnosisDraft !== (order.diagnosis || '')) {
+                    act(() => workshopApi.updateWorkOrder(order.id, { diagnosis: diagnosisDraft, version: order.version }), 'تم حفظ الأعطال المكتشفة');
+                  }
+                }}
+              />
+            ) : (
+              <p className="wod-empty">{order.diagnosis || 'لا توجد أعطال مسجلة'}</p>
+            )}
+          </section>
+
           <section className="wk-card wod-card" aria-label="الخدمات والعمالة">
             <header>
               <h2>الخدمات والعمالة <small>{labor.length} بنود</small></h2>
@@ -265,11 +313,11 @@ export default function WorkOrderDetail({ orderId, mechanics = [], onBack, onCha
           {open && order.status === 'ready' && (
             <>
               <button type="button" className="wk-btn is-primary wod-cta" disabled={busy || order.lines.length === 0} onClick={() => setSheet('collect')}><LineIcon name="banknote" size={20} /> تسليم وتحصيل</button>
-              <button type="button" className="wk-btn" disabled={busy} onClick={() => act(() => workshopApi.setWorkOrderStatus(order.id, 'in_progress'), 'تم الرجوع للتنفيذ')}>رجوع للتنفيذ</button>
+              <button type="button" className="wk-btn" disabled={busy} onClick={() => act(() => workshopApi.setWorkOrderStatus(order.id, 'in_progress', { version: order.version, idempotencyKey: nextIdemKey('status') }), 'تم الرجوع للتنفيذ')}>رجوع للتنفيذ</button>
             </>
           )}
           {open && order.status !== 'ready' && (
-            <button type="button" className="wk-btn is-primary wod-cta" disabled={busy || Boolean(waiting && CTA[order.status][0] === 'ready')} onClick={() => act(() => workshopApi.setWorkOrderStatus(order.id, CTA[order.status][0]), 'تم تحديث حالة الأمر')}>
+            <button type="button" className="wk-btn is-primary wod-cta" disabled={busy || Boolean(waiting && CTA[order.status][0] === 'ready')} onClick={() => act(() => workshopApi.setWorkOrderStatus(order.id, CTA[order.status][0], { version: order.version, idempotencyKey: nextIdemKey('status') }), 'تم تحديث حالة الأمر')}>
               <LineIcon name="check" size={20} /> {CTA[order.status][1]}
             </button>
           )}
@@ -349,13 +397,16 @@ function CostSheet({ missing, onClose, onSaved }) {
   const [costs, setCosts] = useState({});
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const lockRef = useRef(false);
   async function save(e) {
     e.preventDefault();
+    if (lockRef.current) return;
+    lockRef.current = true;
     setBusy(true);
     try {
       for (const r of rows) if (costs[r.variant_id] !== undefined && costs[r.variant_id] !== '') await workshopApi.setPartCost(r.variant_id, Number(costs[r.variant_id]));
       onSaved();
-    } catch (err) { setError(err.message || 'تعذر حفظ التكلفة'); setBusy(false); }
+    } catch (err) { setError(err.message || 'تعذر حفظ التكلفة'); lockRef.current = false; setBusy(false); }
   }
   return (
     <MacSheet title="إضافة سعر التكلفة" subtitle="بيتسجّل على الصنف في المخزون ويتحسب في الأرباح" onClose={onClose}>
@@ -380,8 +431,11 @@ function CollectSheet({ order, onClose, onDone }) {
   const [printInvoice, setPrintInvoice] = useState(true);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const payLockRef = useRef(false);
   async function pay() {
+    if (payLockRef.current) return;
     if (method === 'credit' && !dueDate) { setError('اكتب تاريخ استحقاق الآجل'); return; }
+    payLockRef.current = true;
     setBusy(true);
     try {
       const result = await workshopApi.collectWorkOrder(order.id, method === 'credit'
@@ -392,7 +446,7 @@ function CollectSheet({ order, onClose, onDone }) {
         try { await printingApi.printReceipt(await salesApi.getSaleById(result.saleId)); } catch (err) { note = `اتحصّل، بس الطباعة فشلت: ${err.message || ''}`; }
       }
       onDone(note);
-    } catch (err) { setError(err.message || 'تعذر التحصيل'); setBusy(false); }
+    } catch (err) { setError(err.message || 'تعذر التحصيل'); payLockRef.current = false; setBusy(false); }
   }
   return (
     <MacSheet title="تسليم وتحصيل" subtitle={`${order.order_number} · ${order.customer_name}`} onClose={onClose}>
@@ -423,6 +477,7 @@ function OrderPartsSheet({ order, onClose, onDone }) {
   const [date, setDate] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const createLockRef = useRef(false);
   useEffect(() => {
     Promise.all([getAllSuppliersWithStats(), workshopApi.getPartsOrderDraft(order.id)]).then(([sup, rows]) => {
       setSuppliers(Array.isArray(sup) ? sup : []);
@@ -439,6 +494,8 @@ function OrderPartsSheet({ order, onClose, onDone }) {
   const step = (id, d) => setQty((q) => ({ ...q, [id]: Math.max(1, (Number(q[id]) || 0) + d) }));
 
   async function create(whatsapp) {
+    if (createLockRef.current) return;
+    createLockRef.current = true;
     setBusy(true);
     try {
       const { parts_order: po } = await workshopApi.orderMissingParts(order.id, {
@@ -449,7 +506,7 @@ function OrderPartsSheet({ order, onClose, onDone }) {
         openWhatsapp(supplier.phone, `أمر شراء ${po.po_number}\n${draft.map((r) => `${r.description}: ${fmt(qty[r.variant_id])}`).join('\n')}`);
       }
       onDone(po);
-    } catch (err) { setError(err.message || 'تعذر إنشاء أمر الشراء'); setBusy(false); }
+    } catch (err) { setError(err.message || 'تعذر إنشاء أمر الشراء'); createLockRef.current = false; setBusy(false); }
   }
 
   return (
@@ -501,10 +558,13 @@ function PartsOrderSheet({ id, onClose, onChanged }) {
   const [po, setPo] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const poLockRef = useRef(false);
   useEffect(() => { workshopApi.getPartsOrder(id).then(setPo).catch((err) => setError(err.message || 'تعذر تحميل أمر الشراء')); }, [id]);
   async function run(fn, msg) {
+    if (poLockRef.current) return;
+    poLockRef.current = true;
     setBusy(true);
-    try { await fn(id); onChanged(msg); } catch (err) { setError(err.message || 'تعذر التنفيذ'); setBusy(false); }
+    try { await fn(id); onChanged(msg); } catch (err) { setError(err.message || 'تعذر التنفيذ'); poLockRef.current = false; setBusy(false); }
   }
   return (
     <MacSheet title={po ? `أمر الشراء ${po.po_number}` : 'أمر الشراء'} subtitle={po ? `المورد: ${po.supplier_name}` : ''} onClose={onClose}>

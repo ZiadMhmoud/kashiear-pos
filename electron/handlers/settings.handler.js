@@ -10,6 +10,7 @@ const legalBackup = require('../services/legalBackup.service');
 
 // Loaded on first use: its migration helpers open the database connection as soon as they load.
 const cloudSync = () => require('../services/cloudSync.service');
+const cloudCustomerSync = () => require('../services/cloudCustomerSync.service');
 
 // A backup sealed by another PC's key answers "needs a recovery key"; the screen asks and calls again with it.
 async function restoreWithKey(file, recoveryKey) {
@@ -24,6 +25,21 @@ async function restoreWithKey(file, recoveryKey) {
 }
 
 function registerSettingsHandlers() {
+  safeHandle('settings:getCloudCustomerSyncDisclosure', () => {
+    authService.requireAdmin();
+    return cloudCustomerSync().getDisclosureStatus();
+  });
+
+  safeHandle('settings:acceptCloudCustomerSyncDisclosure', () => {
+    authService.requireAdmin();
+    return cloudCustomerSync().acceptDisclosure(authService.getCurrentSession()?.id);
+  });
+
+  safeHandle('settings:revokeCloudCustomerSyncDisclosure', () => {
+    authService.requireAdmin();
+    return cloudCustomerSync().revokeDisclosure(authService.getCurrentSession()?.id);
+  });
+
   safeHandle('settings:getAll', () => {
     authService.requireAuth();
     return SettingsService.getSettings();
@@ -38,6 +54,23 @@ function registerSettingsHandlers() {
   safeHandle('cloudSync:configure', (_event, config) => {
     authService.requireAdmin();
     return cloudSync().configure(config);
+  });
+
+  // Optional public-key pinning of the sync server (see security/spkiPin.js).
+  safeHandle('cloudSync:inspectCertificate', async () => {
+    authService.requireAdmin();
+    return cloudSync().inspectCertificate();
+  });
+
+  safeHandle('cloudSync:setPin', async (_event, enabled) => {
+    authService.requireAdmin();
+    return cloudSync().setPin(enabled === true);
+  });
+
+  // Replacement device: pull the lost device's data back (refuses unless this database is empty).
+  safeHandle('cloudSync:restore', async () => {
+    authService.requireAdmin();
+    return require('../services/cloudRestore.service').restoreFromCloud();
   });
 
   safeHandle('cloudSync:syncNow', async () => {

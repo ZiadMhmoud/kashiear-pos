@@ -10,6 +10,7 @@ import ReturnPolicySettingsCard from '../components/settings/ReturnPolicySetting
 import CloudSyncSettingsCard from '../components/settings/CloudSyncSettingsCard.jsx';
 import EInvoiceSettingsCard from '../components/settings/EInvoiceSettingsCard.jsx';
 import PrivacyPolicyCard from '../components/settings/PrivacyPolicyCard.jsx';
+import CloudCustomerSyncDisclosureCard from '../components/settings/CloudCustomerSyncDisclosureCard.jsx';
 import EulaCard from '../components/settings/EulaCard.jsx';
 import LicenseCertificateCard from '../components/settings/LicenseCertificateCard.jsx';
 import ExternalBackupCard from '../components/settings/ExternalBackupCard.jsx';
@@ -345,6 +346,7 @@ function SettingsPage() {
               <>
                 <LicenseCertificateCard />
                 <PrivacyPolicyCard />
+                <CloudCustomerSyncDisclosureCard />
                 <EulaCard />
               </>
             ))}

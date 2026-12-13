@@ -2,6 +2,7 @@ const express = require('express');
 const router = express.Router();
 const onboardingService = require('../electron/services/onboarding.service');
 const authService = require('../electron/services/auth.service');
+const { validateExpress, onboardingPresetParamSchema } = require('../electron/validators/zod');
 
 router.get('/onboarding/state', (req, res, next) => {
   try {
@@ -19,7 +20,7 @@ router.get('/onboarding/presets', (req, res, next) => {
   }
 });
 
-router.get('/onboarding/presets/:sectorKey', (req, res, next) => {
+router.get('/onboarding/presets/:sectorKey', validateExpress({ params: onboardingPresetParamSchema }), (req, res, next) => {
   try {
     const { sectorKey } = req.params;
     res.json({ success: true, data: onboardingService.getPresetByKey(sectorKey) });

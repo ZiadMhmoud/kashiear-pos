@@ -94,6 +94,22 @@ describe('backup.service.backupNow', () => {
     backupDb.close();
   });
 
+  test('stores the media sidecar encrypted when it creates a portable backup', async () => {
+    const source = Buffer.from('private media backup payload');
+    const sourceDirectory = path.join(path.dirname(mockDatabasePath), 'media');
+    fs.mkdirSync(sourceDirectory, { recursive: true });
+    fs.writeFileSync(path.join(sourceDirectory, 'photo.png'), source);
+
+    const result = await backupService.backupNow();
+
+    expect(result.success).toBe(true);
+    const sidecar = `${mockManualBackupPath}.media`;
+    const encryptedFiles = fs.readdirSync(sidecar)
+      .filter((name) => name.endsWith('.enc') && name !== '.manifest.enc');
+    expect(encryptedFiles).toHaveLength(1);
+    expect(fs.readFileSync(path.join(sidecar, encryptedFiles[0])).includes(source)).toBe(false);
+  });
+
   test('returns a failure object and logs when backup fails', async () => {
     const { db } = require('../../electron/database/db');
     db.backup.mockRejectedValueOnce(new Error('disk unavailable'));

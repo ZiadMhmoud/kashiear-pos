@@ -20,3 +20,7 @@ export const setReservationStatus = bridgeMethod('setReservationStatus');
 export const seatReservation = bridgeMethod('seatReservation');
 export const getRecipe = bridgeMethod('getRecipe');
 export const setRecipe = bridgeMethod('setRecipe');
+export const getFoodCostReport = bridgeMethod('getFoodCostReport');
+export const getWasteReasons = bridgeMethod('getWasteReasons');
+export const recordWaste = bridgeMethod('recordWaste');
+export const getWasteReport = bridgeMethod('getWasteReport');

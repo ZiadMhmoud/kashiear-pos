@@ -22,6 +22,9 @@ async function invokeAuth(localChannel, credentials) {
     if (localChannel === 'auth:getSession') return ipcRenderer.invoke('central:getSession');
     if (localChannel === 'auth:logout') return ipcRenderer.invoke('central:logout');
     if (localChannel === 'auth:isSetupRequired') return false;
+    if (localChannel === 'auth:getSetupStatus') {
+      return { setupRequired: false, hasAdmin: true, hasSector: true, hasData: true, onboardingCompleted: true };
+    }
     if (localChannel === 'auth:refreshSession') return ipcRenderer.invoke('central:refreshSession');
     if (localChannel === 'auth:updateProfile') return ipcRenderer.invoke('central:updateProfile', credentials);
     if (localChannel === 'auth:getMyProfile') return ipcRenderer.invoke('central:getMyProfile');
@@ -35,6 +38,16 @@ async function invokeAuth(localChannel, credentials) {
 // Keep this object as the single, documented renderer-to-main API.
 contextBridge.exposeInMainWorld('electronAPI', {
   restartApp: () => ipcRenderer.invoke('app:restart'),
+  getAppUpdateStatus: () => ipcRenderer.invoke('app:getUpdateStatus'),
+  checkForAppUpdate: () => ipcRenderer.invoke('app:checkForUpdate'),
+  installAppUpdate: () => ipcRenderer.invoke('app:installUpdate'),
+  getAppReleaseHistory: (refresh) => ipcRenderer.invoke('app:getReleaseHistory', refresh),
+  onAppUpdateStatus: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on('app:update-status', listener);
+    return () => ipcRenderer.removeListener('app:update-status', listener);
+  },
   relaunchAfterError: () => ipcRenderer.invoke('recovery:relaunch'), // error screen; works when overloaded or logged out
 
   // Products and variants
@@ -148,6 +161,7 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
 
   // Authentication & Recovery
   isSetupRequired: () => invokeAuth('auth:isSetupRequired'),
+  getSetupStatus: () => invokeAuth('auth:getSetupStatus'),
   createInitialAdmin: (credentials) => ipcRenderer.invoke('auth:createInitialAdmin', credentials),
   login: (credentials) => invokeAuth('auth:login', credentials),
   verifyPassword: async (password, username) => {
@@ -222,6 +236,12 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   getCloudSyncStatus: () => ipcRenderer.invoke('cloudSync:getStatus'),
   configureCloudSync: (config) => ipcRenderer.invoke('cloudSync:configure', config),
   syncCloudNow: () => ipcRenderer.invoke('cloudSync:syncNow'),
+  restoreCloudData: () => ipcRenderer.invoke('cloudSync:restore'),
+  inspectCloudCertificate: () => ipcRenderer.invoke('cloudSync:inspectCertificate'),
+  setCloudSyncPin: (enabled) => ipcRenderer.invoke('cloudSync:setPin', enabled === true),
+  getCloudCustomerSyncDisclosure: () => ipcRenderer.invoke('settings:getCloudCustomerSyncDisclosure'),
+  acceptCloudCustomerSyncDisclosure: () => ipcRenderer.invoke('settings:acceptCloudCustomerSyncDisclosure'),
+  revokeCloudCustomerSyncDisclosure: () => ipcRenderer.invoke('settings:revokeCloudCustomerSyncDisclosure'),
 
   // License & Software Activation
   getLicenseStatus: () => ipcRenderer.invoke('license:getStatus'),
@@ -231,6 +251,9 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   getConnectionState: () => ipcRenderer.invoke('license:getConnection'),
   getLicenseAgreement: () => ipcRenderer.invoke('license:getAgreement'),
   exportAllData: (credentials) => ipcRenderer.invoke('license:exportData', credentials),
+  previewLockedData: (payload) => ipcRenderer.invoke('license:previewData', payload),
+  exportLockedTable: (payload) => ipcRenderer.invoke('license:exportTable', payload),
+  releaseDataPreview: (viewerToken) => ipcRenderer.invoke('license:releaseDataPreview', viewerToken),
   onLicenseStatusChanged: (callback) => {
     const listener = (_event, status) => callback(status);
     ipcRenderer.on('license:statusChanged', listener);
@@ -299,6 +322,10 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   seatReservation: (id, tableId) => invokeShared('tables:seatReservation', { id, tableId }),
   getRecipe: (variantId) => ipcRenderer.invoke('products:getRecipe', variantId),
   setRecipe: (variantId, ingredients) => ipcRenderer.invoke('products:setRecipe', { variantId, ingredients }),
+  getFoodCostReport: (range) => ipcRenderer.invoke('reports:getFoodCost', range),
+  getWasteReasons: () => ipcRenderer.invoke('waste:getReasons'),
+  recordWaste: (data) => ipcRenderer.invoke('waste:record', data),
+  getWasteReport: (range) => ipcRenderer.invoke('waste:getReport', range),
 
   // Subscriptions & Packages
   getAllPackages: () => ipcRenderer.invoke('subscriptions:getAllPackages'),
@@ -627,7 +654,10 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   receiveVehicle: (data) => invokeShared('enterprise:receiveVehicle', data),
   getVehicleCheckIn: (orderId) => invokeShared('enterprise:getVehicleCheckIn', orderId),
   printVehicleCheckIn: (orderId) => invokeShared('enterprise:printVehicleCheckIn', orderId),
+  getTrackingEndpoints: () => invokeShared('enterprise:getTrackingEndpoints'),
+  setTrackingEndpoints: (payload) => invokeShared('enterprise:setTrackingEndpoints', payload),
   createTrackingLink: (orderId) => invokeShared('enterprise:createTrackingLink', orderId),
+  setTrackingExpiry: (orderId, days) => invokeShared('enterprise:setTrackingExpiry', { orderId, days }),
   revokeTrackingLink: (orderId) => invokeShared('enterprise:revokeTrackingLink', orderId),
   previewTracking: (orderId) => invokeShared('enterprise:previewTracking', orderId),
   getWorkOrderPhotos: (orderId) => invokeShared('enterprise:getWorkOrderPhotos', orderId),
@@ -662,7 +692,7 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   getPartsOrder: (id) => invokeShared('enterprise:getPartsOrder', id),
   receivePartsOrder: (id) => invokeShared('enterprise:receivePartsOrder', id),
   cancelPartsOrder: (id) => invokeShared('enterprise:cancelPartsOrder', id),
-  setWorkOrderStatus: (id, status) => invokeShared('enterprise:setWorkOrderStatus', { id, status }),
+  setWorkOrderStatus: (id, status, opts = {}) => invokeShared('enterprise:setWorkOrderStatus', { id, status, ...opts }),
   addServiceReminder: (vehicleId, data) => invokeShared('enterprise:addServiceReminder', { vehicleId, data }),
   completeServiceReminder: (id) => invokeShared('enterprise:completeServiceReminder', id),
   getDueServiceReminders: () => invokeShared('enterprise:getDueServiceReminders'),
@@ -689,6 +719,7 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   getAutomationRules: () => invokeShared('enterprise:getAutomations'),
   createAutomationRule: (data) => invokeShared('enterprise:createAutomation', data),
   setAutomationRuleEnabled: (id, isEnabled) => invokeShared('enterprise:setAutomationEnabled', { id, isEnabled }),
+  getPermissionCatalog: () => invokeShared('enterprise:getPermissionCatalog'),
   getSystemRoles: () => invokeShared('enterprise:getRoles'),
   createSystemRole: (payload) => invokeShared('enterprise:createRole', payload),
   setRolePermissions: (roleKey, permissions) => invokeShared('enterprise:setRolePermissions', { roleKey, permissions }),
@@ -839,19 +870,19 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   snoozeInsight: (payload) => ipcRenderer.invoke('insights:snoozeInsight', payload),
   getMonthlySavings: () => ipcRenderer.invoke('insights:getMonthlySavings'),
   getMenuEngineering: () => ipcRenderer.invoke('insights:getMenuEngineering'),
-  createPurchaseDrafts: (payload) => ipcRenderer.invoke('ai:createPurchaseDrafts', payload),
-  getFirmCriticalLegalDeadlines: (payload) => ipcRenderer.invoke('legalIntelligence:getFirmCriticalDeadlines', payload),
-
-  // Onboarding Wizard APIs
   getWeeklyForecast: (payload) => ipcRenderer.invoke('insights:getWeeklyForecast', payload),
   getBranchComparison: () => ipcRenderer.invoke('insights:getBranchComparison'),
   getDigestSettings: () => ipcRenderer.invoke('insights:getDigestSettings'),
   setDigestSettings: (payload) => ipcRenderer.invoke('insights:setDigestSettings', payload),
-  getOnboardingState: () => ipcRenderer.invoke('onboarding:getState'),
+  createPurchaseDrafts: (payload) => ipcRenderer.invoke('ai:createPurchaseDrafts', payload),
   evaluateGymMemberChurnRisk: (payload) => ipcRenderer.invoke('gymIntelligence:evaluateMemberChurnRisk', payload),
   evaluateGymPeakHours: (payload) => ipcRenderer.invoke('gymIntelligence:evaluatePeakHours', payload),
   calculateLegalDeadlines: (payload) => ipcRenderer.invoke('legalIntelligence:calculateStatutoryDeadlines', payload),
   evaluateLegalCaseProfitability: (payload) => ipcRenderer.invoke('legalIntelligence:evaluateCaseProfitability', payload),
+  getFirmCriticalLegalDeadlines: (payload) => ipcRenderer.invoke('legalIntelligence:getFirmCriticalDeadlines', payload),
+
+  // Onboarding Wizard APIs
+  getOnboardingState: () => ipcRenderer.invoke('onboarding:getState'),
   getOnboardingPresets: () => ipcRenderer.invoke('onboarding:getPresets'),
   getOnboardingPreset: (sectorKey) => ipcRenderer.invoke('onboarding:getPreset', sectorKey),
   activateOnboardingPreset: (payload) => ipcRenderer.invoke('onboarding:activatePreset', payload),
@@ -859,4 +890,24 @@ exportEmployees: () => ipcRenderer.invoke('export:employees'),
   previewOnboardingCatalog: (previewData) => ipcRenderer.invoke('onboarding:preview', previewData),
   provisionOnboarding: (payload) => ipcRenderer.invoke('onboarding:provision', payload),
   resetOnboarding: () => ipcRenderer.invoke('onboarding:reset'),
+
+  // Mobile Camera Scanner Bridge
+  getMobileScannerStatus: (preferredIp) => ipcRenderer.invoke('mobileScanner:getStatus', { preferredIp }),
+  startMobileScanner: (preferredIp) => ipcRenderer.invoke('mobileScanner:start', { preferredIp }),
+  stopMobileScanner: () => ipcRenderer.invoke('mobileScanner:stop'),
+  resetMobileScannerToken: (preferredIp) => ipcRenderer.invoke('mobileScanner:resetToken', { preferredIp }),
+  openMobileScannerFirewall: () => ipcRenderer.invoke('mobileScanner:openFirewall'),
+  ackMobileScannerScan: (payload) => ipcRenderer.invoke('mobileScanner:ackScan', payload),
+  onMobileBarcodeScanned: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, scan) => callback(scan);
+    ipcRenderer.on('mobileScanner:barcode', listener);
+    return () => ipcRenderer.removeListener('mobileScanner:barcode', listener);
+  },
+  onMobileScannerStatusChanged: (callback) => {
+    if (typeof callback !== 'function') return () => {};
+    const listener = (_event, status) => callback(status);
+    ipcRenderer.on('mobileScanner:statusChanged', listener);
+    return () => ipcRenderer.removeListener('mobileScanner:statusChanged', listener);
+  },
 });

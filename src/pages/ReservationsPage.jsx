@@ -7,10 +7,16 @@ import '../styles/reservations.css';
 const pad = (n) => String(n).padStart(2, '0');
 const dayText = (d) => `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
 const roundedNow = () => { const d = new Date(Date.now() + 30 * 60_000); d.setMinutes(Math.ceil(d.getMinutes() / 15) * 15, 0, 0); return d; };
+const hoursOf = (r) => { const [h, m] = r.reserved_at.slice(11, 16).split(':').map(Number); return h + m / 60; };
+const fmt = (h) => `${pad(Math.floor(h) % 24)}:${pad(Math.round((h % 1) * 60))}`;
 const STATUS = {
   booked: ['في الانتظار', 'is-booked'], seated: ['جالسين', 'is-seated'], completed: ['انتهى', 'is-done'],
   cancelled: ['ملغي', 'is-off'], no_show: ['لم يحضر', 'is-off'],
 };
+const ON_TIMELINE = ['booked', 'seated', 'completed'];
+const Icon = ({ d }) => (
+  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2.4" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true"><path d={d} /></svg>
+);
 const EMPTY = { guest_name: '', phone: '', party_size: '2', time: '', table_id: '', duration_min: '90', notes: '' };
 
 export default function ReservationsPage() {
@@ -18,6 +24,7 @@ export default function ReservationsPage() {
   const [items, setItems] = useState([]);
   const [tables, setTables] = useState([]);
   const [form, setForm] = useState(null); // null | { id?, ...fields }
+  const [selId, setSelId] = useState(null);
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -65,58 +72,152 @@ export default function ReservationsPage() {
   const guests = live.reduce((sum, r) => sum + r.party_size, 0);
   const field = (key) => ({ value: form[key], onChange: (e) => setForm({ ...form, [key]: e.target.value }) });
 
+  const isToday = day === dayText(new Date());
+  const nowH = isToday ? new Date().getHours() + new Date().getMinutes() / 60 : null;
+  const waiting = items.filter((r) => r.status === 'booked').sort((a, b) => hoursOf(a) - hoursOf(b));
+  const sel = items.find((r) => r.id === selId) || null;
+  const isLate = (r) => nowH != null && r.status === 'booked' && hoursOf(r) < nowH;
+
+  // Timeline range: 12:00-24:00 by default, widened when a booking falls outside it.
+  const onLine = items.filter((r) => ON_TIMELINE.includes(r.status));
+  const startH = Math.min(12, ...onLine.map((r) => Math.floor(hoursOf(r))));
+  const endH = Math.min(24, Math.max(24, ...onLine.map((r) => Math.ceil(hoursOf(r) + r.duration_min / 60))));
+  const hrs = endH - startH;
+  const lanes = [...tables.map((t) => ({ id: t.id, name: t.name })), { id: null, name: 'بدون طاولة' }]
+    .map((lane) => ({ ...lane, list: onLine.filter((r) => (r.table_id || null) === lane.id) }))
+    .filter((lane) => lane.id !== null || lane.list.length);
+  const ink = (n) => n.toLocaleString('ar-EG');
+
   return (
     <div className="resv" dir="rtl">
       <header className="resv-head">
-        <div>
+        <div className="resv-title">
           <h1>حجز الطاولات</h1>
-          <p>{live.length} حجز نشط · {guests} فرد</p>
+          <p>{new Date(`${day}T12:00:00`).toLocaleDateString('ar-EG', { weekday: 'long', day: 'numeric', month: 'long' })}{isToday ? ' · اليوم' : ''}</p>
         </div>
         <div className="resv-nav" role="group" aria-label="اليوم">
-          <button type="button" className="resv-btn" onClick={() => shiftDay(-1)} aria-label="اليوم السابق">‹</button>
+          <button type="button" className="resv-btn resv-btn--icon" onClick={() => shiftDay(-1)} aria-label="اليوم السابق"><Icon d="M9 6l6 6-6 6" /></button>
           <input type="date" value={day} onChange={(e) => e.target.value && setDay(e.target.value)} aria-label="التاريخ" />
-          <button type="button" className="resv-btn" onClick={() => shiftDay(1)} aria-label="اليوم التالي">›</button>
-          <button type="button" className="resv-btn" onClick={() => setDay(dayText(new Date()))}>اليوم</button>
+          <button type="button" className="resv-btn resv-btn--icon" onClick={() => shiftDay(1)} aria-label="اليوم التالي"><Icon d="M15 6l-6 6 6 6" /></button>
+          <button type="button" className="resv-btn" disabled={isToday} onClick={() => setDay(dayText(new Date()))}>اليوم</button>
         </div>
-        <button type="button" className="resv-btn is-primary" onClick={openNew}>+ حجز جديد</button>
+        <button type="button" className="resv-btn is-primary" onClick={openNew}><Icon d="M12 5v14M5 12h14" />حجز جديد</button>
       </header>
+
+      <section className="resv-stats" aria-label="ملخص اليوم">
+        <div><b>{ink(live.length)}</b><span>حجز نشط</span></div>
+        <div><b>{ink(guests)}</b><span>فرد متوقع</span></div>
+        <div className="is-seat"><b>{ink(items.filter((r) => r.status === 'seated').length)}</b><span>جالسين الآن</span></div>
+        <div className="is-wait"><b>{ink(waiting.length)}</b><span>في الانتظار</span></div>
+      </section>
 
       {error && <p className="resv-error" role="alert">{error}</p>}
 
-      {items.length === 0 ? (
-        <p className="resv-empty">مفيش حجوزات في اليوم ده.</p>
-      ) : (
-        <ul className="resv-list">
-          {items.map((r) => {
-            const [label, tone] = STATUS[r.status] || [r.status, ''];
-            return (
-              <li key={r.id} className={`resv-card ${tone}`}>
-                <time>{r.reserved_at.slice(11)}</time>
-                <div className="resv-body">
-                  <b>{r.guest_name}</b>
-                  <span>{r.party_size} أفراد · {r.table_name || 'بدون طاولة'}{r.phone ? <> · <bdi>{r.phone}</bdi></> : null}</span>
-                  {r.notes && <small>{r.notes}</small>}
+      <div className="resv-main">
+        <section className="resv-board" aria-label="جدول الطاولات">
+          <div className="resv-board__top">
+            <h2>جدول الطاولات</h2>
+            <div className="resv-legend">
+              <span><i className="is-booked" />في الانتظار</span>
+              <span><i className="is-seated" />جالسين</span>
+              <span><i className="is-done" />منتهي</span>
+              {nowH != null && <span><i className="is-now" />الآن {fmt(nowH)}</span>}
+            </div>
+          </div>
+          <div className="resv-scroll">
+            <div className="resv-grid" style={{ '--hrs': hrs, '--cols': hrs * 2 }}>
+              <div className="resv-labels">
+                <div className="resv-hours-spacer" />
+                {lanes.map((lane) => <div key={lane.id ?? 'none'} className="resv-lane-name"><b>{lane.name}</b></div>)}
+              </div>
+              <div className="resv-lanes">
+                <div className="resv-hours">
+                  {Array.from({ length: hrs }, (_, i) => <span key={i}>{pad(startH + i)}:00</span>)}
                 </div>
-                <span className="resv-pill">{label}</span>
-                {r.status === 'booked' && (
-                  <div className="resv-actions">
-                    <button type="button" className="resv-btn is-primary" disabled={busy} onClick={() => seat(r)}>جلسوا</button>
-                    {r.phone && <button type="button" className="resv-btn" onClick={() => remind(r)}>واتساب</button>}
-                    <button type="button" className="resv-btn" disabled={busy} onClick={() => openEdit(r)}>تعديل</button>
-                    <button type="button" className="resv-btn" disabled={busy} onClick={() => setStatus(r, 'no_show')}>لم يحضر</button>
-                    <button type="button" className="resv-btn is-danger" disabled={busy} onClick={() => setStatus(r, 'cancelled')}>إلغاء</button>
+                {lanes.map((lane) => (
+                  <div key={lane.id ?? 'none'} className="resv-lane">
+                    {lane.list.map((r) => {
+                      const s = hoursOf(r);
+                      const col = Math.max(1, Math.round((s - startH) * 2) + 1);
+                      const span = Math.min(Math.max(2, Math.round(r.duration_min / 30)), hrs * 2 - col + 1);
+                      const [, tone] = STATUS[r.status];
+                      return (
+                        <button key={r.id} type="button" className={`resv-block ${tone}${r.id === selId ? ' is-picked' : ''}`}
+                          style={{ gridColumn: `${col} / span ${span}` }} title={`${r.guest_name} — ${fmt(s)} إلى ${fmt(s + r.duration_min / 60)}`}
+                          onClick={() => setSelId(r.id)}>
+                          <span>{r.guest_name}</span>
+                          <span>{ink(r.party_size)} · {fmt(s)}</span>
+                        </button>
+                      );
+                    })}
+                  </div>
+                ))}
+                {nowH != null && nowH >= startH && nowH <= endH && (
+                  <div className="resv-now" style={{ insetInlineStart: `${((nowH - startH) / hrs) * 100}%` }}><i /></div>
+                )}
+                {items.length === 0 && (
+                  <div className="resv-empty">
+                    <b>مفيش حجوزات في اليوم ده</b>
+                    <button type="button" className="resv-btn is-primary" onClick={openNew}><Icon d="M12 5v14M5 12h14" />أضف أول حجز</button>
                   </div>
                 )}
-                {r.status === 'seated' && (
-                  <div className="resv-actions">
-                    <button type="button" className="resv-btn" disabled={busy} onClick={() => setStatus(r, 'completed')}>انتهى</button>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <aside className="resv-side">
+          <section className="resv-detail" aria-label="الحجز المختار">
+            {sel ? (() => {
+              const [label, tone] = STATUS[sel.status] || [sel.status, ''];
+              const s = hoursOf(sel);
+              return (
+                <>
+                  <div className="resv-detail__top">
+                    <span className={`resv-pill ${tone}`}>{label}</span>
+                    {isLate(sel) && <span className="resv-late">متأخر {ink(Math.round((nowH - s) * 60))} د</span>}
                   </div>
-                )}
-              </li>
-            );
-          })}
-        </ul>
-      )}
+                  <div className="resv-detail__time"><bdi>{fmt(s)} – {fmt(s + sel.duration_min / 60)}</bdi></div>
+                  <div className="resv-detail__name">{sel.guest_name}</div>
+                  <dl>
+                    <dt>الأفراد</dt><dd>{ink(sel.party_size)} أفراد</dd>
+                    <dt>الطاولة</dt><dd>{sel.table_name || 'بدون طاولة'}</dd>
+                    <dt>المدة</dt><dd>{ink(sel.duration_min)} دقيقة</dd>
+                    {sel.phone && <><dt>الموبايل</dt><dd><bdi>{sel.phone}</bdi></dd></>}
+                    {sel.notes && <><dt>ملاحظات</dt><dd>{sel.notes}</dd></>}
+                  </dl>
+                  {sel.status === 'booked' && (
+                    <div className="resv-actions">
+                      <button type="button" className="resv-btn is-primary" disabled={busy} onClick={() => seat(sel)}>جلسوا</button>
+                      {sel.phone && <button type="button" className="resv-btn" onClick={() => remind(sel)}>واتساب</button>}
+                      <button type="button" className="resv-btn" disabled={busy} onClick={() => openEdit(sel)}>تعديل</button>
+                      <button type="button" className="resv-btn" disabled={busy} onClick={() => setStatus(sel, 'no_show')}>لم يحضر</button>
+                      <button type="button" className="resv-btn is-danger" disabled={busy} onClick={() => setStatus(sel, 'cancelled')}>إلغاء</button>
+                    </div>
+                  )}
+                  {sel.status === 'seated' && (
+                    <div className="resv-actions">
+                      <button type="button" className="resv-btn is-primary" disabled={busy} onClick={() => setStatus(sel, 'completed')}>انتهى</button>
+                    </div>
+                  )}
+                </>
+              );
+            })() : <p className="resv-hint">اختار حجز من الجدول أو من قائمة الانتظار.</p>}
+          </section>
+
+          <section className="resv-queue" aria-label="قائمة الانتظار">
+            <h2>في الانتظار</h2>
+            {waiting.length === 0 && <p className="resv-hint">مفيش حد في الانتظار.</p>}
+            {waiting.map((r) => (
+              <button key={r.id} type="button" className={`resv-qrow${r.id === selId ? ' is-picked' : ''}`} onClick={() => setSelId(r.id)}>
+                <time>{fmt(hoursOf(r))}</time>
+                <span><b>{r.guest_name}</b><small>{ink(r.party_size)} أفراد · {r.table_name || 'بدون طاولة'}</small></span>
+                {isLate(r) && <em>متأخر</em>}
+              </button>
+            ))}
+          </section>
+        </aside>
+      </div>
 
       {form && (
         <MacSheet title={form.id ? 'تعديل الحجز' : 'حجز جديد'} subtitle={day} onClose={() => setForm(null)}>

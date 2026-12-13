@@ -703,7 +703,12 @@ function printHtml(html, options = {}) {
         webPreferences: {
           nodeIntegration: false,
           contextIsolation: true,
+          sandbox: true,
         },
+      });
+      printWindow.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+      printWindow.webContents.on?.('will-navigate', (event, navUrl) => {
+        if (!String(navUrl || '').startsWith('data:text/html')) event.preventDefault();
       });
 
       // Safety timeout to prevent app hanging if printer driver freezes
@@ -785,7 +790,12 @@ function printBarcodeLabel(variant) {
         webPreferences: {
           nodeIntegration: false,
           contextIsolation: true,
+          sandbox: true,
         },
+      });
+      printWindow.webContents.setWindowOpenHandler?.(() => ({ action: 'deny' }));
+      printWindow.webContents.on?.('will-navigate', (event, navUrl) => {
+        if (!String(navUrl || '').startsWith('data:text/html')) event.preventDefault();
       });
 
       timeoutId = setTimeout(() => {

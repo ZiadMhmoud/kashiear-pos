@@ -123,9 +123,11 @@ const PROFILE_BASELINE_MODULES = [
   'users',
 ];
 
+// device_type / imei_serial / warranty_status belong to the removed electronics sector.
+// Old databases still hold their rows, so they stay listed here to remain hidden in every sector.
 const PRESET_ATTRIBUTE_KEYS = new Set([
   'size', 'color', 'brand', 'material', 'model', 'serial_number',
-  'warranty_months', 'fault_description',
+  'warranty_months', 'device_type', 'imei_serial', 'warranty_status', 'fault_description',
   'membership_number', 'access_level', 'personal_trainer',
   'weight_kg', 'expiry_date', 'batch_number', 'car_make', 'car_model',
   'year', 'oem_number', 'milk_type', 'sweetness_level', 'extras',

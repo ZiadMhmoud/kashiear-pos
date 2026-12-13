@@ -14,8 +14,14 @@ function save(value) {
   const m = typeof value === 'string' && DATA_URL.exec(value);
   if (!m) return value;
   const name = `${crypto.randomUUID()}.${EXT[m[1]]}`;
-  fs.mkdirSync(dir(), { recursive: true });
-  fs.writeFileSync(path.join(dir(), name), Buffer.from(m[2], 'base64'));
+  fs.mkdirSync(dir(), { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') fs.chmodSync(dir(), 0o700);
+  if (process.env.NODE_ENV !== 'test') {
+    if (!require('../security/dataLock').lockPathToOwner(dir(), true)) {
+      throw new Error('تعذر تأمين مجلد الصور والتوقيعات بصلاحيات المستخدم الحالي');
+    }
+  }
+  fs.writeFileSync(path.join(dir(), name), Buffer.from(m[2], 'base64'), { mode: 0o600 });
   return `file:${name}`;
 }
 

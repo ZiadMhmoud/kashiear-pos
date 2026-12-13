@@ -7,3 +7,6 @@ compatibility_date = "2025-09-01"
 binding = "DB"
 database_name = "foxcloud-license"
 database_id = "3f737462-8309-4d4f-b498-5274d54d1410"
+
+[triggers]
+crons = ["0 6 * * *"]

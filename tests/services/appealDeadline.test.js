@@ -78,6 +78,26 @@ describe('appeal deadline from a judgment', () => {
     expect(deadlines(id)[0].deadline_days).toBe(40);
   });
 
+  test('the office report counts open deadlines due within 30 days, overdue ones too, not closed files or later ones', () => {
+    const mine = Number(db.prepare('INSERT INTO customers (name, phone) VALUES (?, ?)').run('موكل التقرير', '0101').lastInsertRowid);
+    const make = (opponent) => casesService.createCase({
+      case_number: `${++n} لسنة 2026`, court_name: 'محكمة شمال القاهرة', client_id: mine, opponent_name: opponent,
+      subject: 'موضوع', case_type: 'criminal', conflict_acknowledged: true, assigned_lawyer_id: userId,
+    }).id;
+    const soon = make('خصم أ'); judge(soon, '2030-03-01'); // due 2030-03-11
+    const closed = make('خصم ب'); judge(closed, '2030-03-01');
+    db.prepare("UPDATE legal_cases SET status = 'closed' WHERE id = ?").run(closed);
+    const later = make('خصم ج'); judge(later, '2030-06-01'); // due 2030-06-11
+    const report = (today) => require('../../electron/repositories/cases/reports')
+      .getLawFirmReport('2030-01-01', '2030-12-31', { clientId: mine }, today).office.appeal_deadlines;
+
+    expect(report('2030-03-05')).toBe(1); // only `soon`
+    expect(report('2030-03-20')).toBe(1); // `soon` is overdue but still counted
+    expect(report('2030-05-20')).toBe(2); // `later` is now inside the 30 days
+    db.prepare("UPDATE legal_case_tasks SET status = 'completed' WHERE case_id = ?").run(soon);
+    expect(report('2030-03-05')).toBe(0); // a handled deadline stops counting
+  });
+
   test('a session that is not a judgment opens no deadline', () => {
     const id = newCase('civil');
     const session = db.prepare("INSERT INTO court_sessions (case_id, session_date, status) VALUES (?, '2030-03-01T10:00', 'scheduled')").run(id).lastInsertRowid;

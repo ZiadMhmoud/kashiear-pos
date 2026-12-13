@@ -21,6 +21,7 @@ export function legalDocumentHtml({ title, subtitle, sections, values, footer = 
       .map((line) => `<p>${fillPlaceholders(line, values, escapeHtml)}</p>`).join('')}`)
     .join('');
   return `<!doctype html><html lang="ar" dir="rtl"><head><meta charset="utf-8">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline';">
     <title>${escapeHtml(title)}</title>
     <style>body{font-family:'Segoe UI',Tahoma,sans-serif;line-height:1.9;padding:32px;max-width:760px;margin:auto}
     h1{font-size:22px}h2{font-size:16px;margin-top:22px}p{margin:6px 0}
@@ -31,6 +32,7 @@ export function legalDocumentHtml({ title, subtitle, sections, values, footer = 
 // iframe مخفي بدل window.open: main.js بيرفض كل نوافذ window.open، فالطباعة القديمة كانت بتفشل.
 export function printLegalDocument(document_) {
   const frame = document.createElement('iframe');
+  frame.setAttribute('sandbox', 'allow-same-origin allow-modals');
   frame.style.cssText = 'position:fixed;width:0;height:0;border:0;visibility:hidden';
   const cleanup = () => frame.remove();
   frame.onload = () => {

@@ -2,7 +2,7 @@ import { useEffect, useId, useRef, useState } from 'react';
 import * as productsApi from '../../api/products.js';
 import { normalizeErrorMessage } from '../../utils/normalizeError.js';
 import {
-  CloseIcon, KeyIcon, LockIcon, PackageIcon, PencilIcon, PlusIcon, PrinterIcon, ProductLineIcon,
+  CameraIcon, CloseIcon, KeyIcon, LockIcon, PackageIcon, PencilIcon, PlusIcon, PrinterIcon, ProductLineIcon,
   TagIcon, TrashIcon,
 } from '../icons/PosIcons.jsx';
 
@@ -216,7 +216,7 @@ export function ArchiveGlyph({ size = 20 }) {
 const EMPTY_PRODUCT = { name: '', categoryName: '', size: '', color: '', price: '', stockQuantity: '', imagePath: '', barcode: '' };
 
 export function AddProductDialog({
-  categories, hasSize, hasColor, customAttributes, canAdjustStock, termProduct, scannedBarcode, onClose, onSave,
+  categories, hasSize, hasColor, customAttributes, canAdjustStock, termProduct, scannedBarcode, onOpenMobileScanner, onClose, onSave,
 }) {
   const [form, setForm] = useState(EMPTY_PRODUCT);
   const [attributeValues, setAttributeValues] = useState({});
@@ -296,7 +296,21 @@ export function AddProductDialog({
           />
           <label className="prd-field">
             <span className="prd-field__label">الباركود</span>
-            <input className="prd-input" value={form.barcode} onChange={(e) => update('barcode', e.target.value)} placeholder="تلقائي لو فاضي" maxLength={100} />
+            <div style={{ display: 'flex', gap: '6px', alignItems: 'center' }}>
+              <input className="prd-input" value={form.barcode} onChange={(e) => update('barcode', e.target.value)} placeholder="تلقائي لو فاضي" maxLength={100} />
+              {onOpenMobileScanner && (
+                <button
+                  type="button"
+                  className="prd-btn prd-btn--outline"
+                  onClick={onOpenMobileScanner}
+                  title="مسح الباركود بكاميرا الموبايل"
+                  aria-label="مسح الباركود بكاميرا الموبايل"
+                  style={{ padding: '0 10px', flexShrink: 0 }}
+                >
+                  <CameraIcon size={16} />
+                </button>
+              )}
+            </div>
           </label>
           {canAdjustStock && (
             <label className="prd-field">
@@ -345,6 +359,7 @@ function variantLabel(variant, fallback) {
 export function ProductDetailsDialog({
   product, code, emoji, attributes, categories, access, quantityLabel, onClose,
   onEditProduct, onAddVariant, onAddVariantsBulk, onEditVariant, onDeleteVariant, onPrintBarcode, onPrintPriceTag, onOpenUnits, onOpenRecipe = null,
+  showLabels = true,
 }) {
   const canEdit = access.canEdit;
   const hasSize = attributes.some((item) => item.attribute_key === 'size');
@@ -504,7 +519,7 @@ export function ProductDetailsDialog({
                   <PlusIcon size={16} /> {adding ? 'إلغاء الخيار الجديد' : 'إضافة خيار'}
                 </button>
               )}
-              {access.canCreate && onAddVariantsBulk && (
+              {access.canCreate && onAddVariantsBulk && (hasSize || hasColor) && (
                 <button type="button" className="prd-btn prd-btn--ghost" onClick={() => { setBulk((v) => (v ? null : { sizes: '', colors: '', price: '', stockQuantity: '' })); setAdding(false); setEditingId(null); setBulkNote(''); }}>
                   <PlusIcon size={16} /> {bulk ? 'إلغاء' : 'مقاسات وألوان دفعة واحدة'}
                 </button>
@@ -584,10 +599,12 @@ export function ProductDetailsDialog({
 
         <FormError message={error} />
 
-        <label className="prd-field prd-field--inline">
-          <span className="prd-field__label">عدد الملصقات عند الطباعة (قطعة لكل ملصق)</span>
-          <input className="prd-input prd-input--num" type="number" min="1" max="500" step="1" value={labelCopies} onChange={(e) => setLabelCopies(e.target.value)} />
-        </label>
+        {showLabels && (
+          <label className="prd-field prd-field--inline">
+            <span className="prd-field__label">عدد الملصقات عند الطباعة (قطعة لكل ملصق)</span>
+            <input className="prd-input prd-input--num" type="number" min="1" max="500" step="1" value={labelCopies} onChange={(e) => setLabelCopies(e.target.value)} />
+          </label>
+        )}
         <ul className="prd-variant-list">
           {product.variants.map((variant) => (
             <li key={variant.id} className={`prd-variant ${editingId === variant.id ? 'is-editing' : ''}`}>
@@ -660,12 +677,16 @@ export function ProductDetailsDialog({
                         {variant.has_recipe ? ' ✓' : ''}
                       </button>
                     )}
-                    <button type="button" className="prd-icon-btn" title="طباعة باركود" aria-label="طباعة باركود" onClick={() => onPrintBarcode(variant, copiesCount)}>
-                      <PrinterIcon size={16} />
-                    </button>
-                    <button type="button" className="prd-icon-btn" title="طباعة بطاقة سعر" aria-label="طباعة بطاقة سعر" onClick={() => onPrintPriceTag(variant, copiesCount)}>
-                      <TagIcon size={16} />
-                    </button>
+                    {showLabels && (
+                      <>
+                        <button type="button" className="prd-icon-btn" title="طباعة باركود" aria-label="طباعة باركود" onClick={() => onPrintBarcode(variant, copiesCount)}>
+                          <PrinterIcon size={16} />
+                        </button>
+                        <button type="button" className="prd-icon-btn" title="طباعة بطاقة سعر" aria-label="طباعة بطاقة سعر" onClick={() => onPrintPriceTag(variant, copiesCount)}>
+                          <TagIcon size={16} />
+                        </button>
+                      </>
+                    )}
                     {access.canDelete && product.variants.length > 1 && (
                       <button type="button" className="prd-icon-btn prd-icon-btn--danger" title="حذف الخيار" aria-label="حذف الخيار" onClick={() => removeVariant(variant)}>
                         <TrashIcon size={16} />

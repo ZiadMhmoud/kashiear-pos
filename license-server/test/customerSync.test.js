@@ -49,6 +49,15 @@ function fakeD1() {
         uuid: a[0], device_id: a[1], name: a[2], phone: a[3], email: a[4],
         loyalty_points: a[5], is_active: a[6], tier: a[7], rating: a[8], extra_json: a[9], updated_at: a[10],
       });
+    } else if (sql.includes('DELETE FROM cloud_customers')) {
+      let changes = 0;
+      for (const [key, row] of rows) {
+        if (row.device_id === a[0] && (!a[1] || row.uuid === a[1])) {
+          rows.delete(key);
+          changes++;
+        }
+      }
+      return { meta: { changes } };
     }
     return {};
   };
@@ -86,6 +95,16 @@ const pull = (device, licence) => new Request(
   { method: 'GET', headers: licence ? { Authorization: `Bearer ${licence}` } : {} }
 );
 
+const removeCloudCustomers = (device, licence, uuid) => {
+  const url = new URL('https://x.workers.dev/api/sync/customers');
+  url.searchParams.set('device', device);
+  if (uuid) url.searchParams.set('uuid', uuid);
+  return new Request(url, {
+    method: 'DELETE',
+    headers: licence ? { Authorization: `Bearer ${licence}` } : {},
+  });
+};
+
 const customer = (uuid, name) => ({ uuid, name, phone: '01012345678', email: 'c@example.com', updated_at: 5 });
 
 describe('cloud customer sync', () => {
@@ -108,6 +127,31 @@ describe('cloud customer sync', () => {
 
     const expired = licenceFor(DEVICE, { expirySeconds: 1 });
     expect((await handle(pull(DEVICE, expired), env, 11)).status).toBe(200);
+  });
+
+  test('an owner may delete one customer or clear only its own cloud archive', async () => {
+    const env = envWith();
+    const licence = licenceFor(DEVICE);
+    await handle(push({ device: DEVICE, customers: [customer('u-1', 'الأول'), customer('u-2', 'الثاني')] }, licence), env, 10);
+
+    const single = await handle(removeCloudCustomers(DEVICE, licence, 'u-1'), env, 11);
+    expect(await single.json()).toMatchObject({ success: true, count: 1 });
+    const remaining = await (await handle(pull(DEVICE, licence), env, 12)).json();
+    expect(remaining.customers.map((row) => row.uuid)).toEqual(['u-2']);
+
+    const all = await handle(removeCloudCustomers(DEVICE, licence), env, 13);
+    expect(await all.json()).toMatchObject({ success: true, count: 1 });
+    expect((await (await handle(pull(DEVICE, licence), env, 14)).json()).customers).toEqual([]);
+  });
+
+  test('cloud deletion requires proof of device ownership', async () => {
+    const env = envWith();
+    const licence = licenceFor(DEVICE);
+    await handle(push({ device: DEVICE, customers: [customer('u-1', 'عميل')] }, licence), env, 10);
+
+    expect((await handle(removeCloudCustomers(DEVICE, '', 'u-1'), env, 11)).status).toBe(401);
+    const stillThere = await (await handle(pull(DEVICE, licence), env, 12)).json();
+    expect(stillThere.customers.map((row) => row.uuid)).toEqual(['u-1']);
   });
 
   test('with no credential at all nobody can push or read customer data', async () => {

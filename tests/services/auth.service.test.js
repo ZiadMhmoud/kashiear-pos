@@ -78,7 +78,7 @@ const authService = require('../../electron/services/auth.service');
 const admin = {
   id: 1,
   username: 'admin',
-  password_hash: bcrypt.hashSync('admin123', 4),
+  password_hash: bcrypt.hashSync('admin123', 12),
   role: 'admin',
   is_active: 1,
 };
@@ -86,7 +86,7 @@ const admin = {
 const cashier = {
   id: 2,
   username: 'cashier',
-  password_hash: bcrypt.hashSync('cashier123', 4),
+  password_hash: bcrypt.hashSync('cashier123', 12),
   role: 'cashier',
   is_active: 1,
 };
@@ -163,7 +163,7 @@ describe('auth.service', () => {
     usersRepo.getByUsername.mockReturnValue({
       id: 3,
       username: 'owner',
-      password_hash: bcrypt.hashSync('owner123', 4),
+      password_hash: bcrypt.hashSync('owner123', 12),
       role: 'admin',
       is_active: 1,
       force_password_change: 0,
@@ -186,7 +186,7 @@ describe('auth.service', () => {
   test('saves the owner name, phone and email so the profile page is not empty', () => {
     usersRepo.countAll.mockReturnValue(0);
     usersRepo.getByUsername.mockReturnValue({
-      id: 3, username: 'owner', password_hash: bcrypt.hashSync('owner123', 4), role: 'admin', is_active: 1, force_password_change: 0,
+      id: 3, username: 'owner', password_hash: bcrypt.hashSync('owner123', 12), role: 'admin', is_active: 1, force_password_change: 0,
     });
 
     authService.createInitialAdmin({
@@ -671,7 +671,7 @@ describe('auth.service', () => {
       username: 'admin',
       role: 'admin',
       is_active: 1,
-      recovery_key_hash: bcrypt.hashSync(rawRescueKey, 4),
+      recovery_key_hash: bcrypt.hashSync(rawRescueKey, 12),
     };
 
     test('generates challenge code and verifies developer response OTP', () => {
@@ -808,6 +808,18 @@ describe('auth.service', () => {
       }
     });
 
+    test('a lockout is reported as a security event without the username', () => {
+      const reporter = require('../../electron/services/errorReporter.service');
+      const spy = jest.spyOn(reporter, 'report').mockImplementation(() => {});
+      try {
+        usersRepo.getByUsername.mockReturnValue(admin);
+        for (let i = 0; i < 5; i++) { try { authService.login('admin', 'wrong', 'lan-api', { remember: false }); } catch { /* expected */ } }
+        expect(spy).toHaveBeenCalledWith('security:lockout', 'source=lan-api strike=1 minutes=1');
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     test('a missing password fails with the generic error and counts as a failed attempt', () => {
       usersRepo.getByUsername.mockReturnValue(admin);
       expect(() => authService.login('admin', undefined)).toThrow('اسم المستخدم أو كلمة المرور غير صحيحة');
@@ -833,7 +845,7 @@ describe('auth.service', () => {
       const freshUser = {
         id: 10,
         username: 'cleanuser',
-        password_hash: bcrypt.hashSync('cleanpass123', 4),
+        password_hash: bcrypt.hashSync('cleanpass123', 12),
         role: 'cashier',
         is_active: 1,
       };

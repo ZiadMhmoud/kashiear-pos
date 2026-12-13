@@ -1,6 +1,7 @@
 const crypto = require('node:crypto');
 const { AsyncLocalStorage } = require('node:async_hooks');
 const bcrypt = require('bcryptjs');
+const { hashPassword, needsRehash } = require('../security/passwordHash');
 const usersRepo = require('../repositories/users.repository');
 const sessionService = require('./session.service');
 const { getMachineHardwareId } = require('./license.service');
@@ -42,6 +43,9 @@ function recordFailedLoginAttempt(usernameKey) {
     current.lockoutUntil = Date.now() + minutes * 60 * 1000;
     current.strikes = (current.strikes || 0) + 1;
     current.count = 0;
+    // No username in the message: it goes off the machine. Remote buckets are prefixed "lan-api:" / "rest-api:".
+    const source = REMOTE_CALLERS.has(String(usernameKey).split(':')[0]) ? String(usernameKey).split(':')[0] : 'local';
+    require('./errorReporter.service').report('security:lockout', `source=${source} strike=${current.strikes} minutes=${minutes}`);
     loginAttempts.set(usernameKey, current);
     saveLoginAttempts();
     throw new Error(`تم تجاوز الحد الأقصى للمحاولات الخاطئة (${MAX_FAILED_LOGIN_ATTEMPTS} محاولات). تم قفل الحساب مؤقتًا لمدة ${minutes} ${minutes === 1 ? 'دقيقة' : 'دقائق'}.`);
@@ -113,8 +117,40 @@ function _resetMemoryForTesting() {
   fallbackToken = null;
 }
 
-function isSetupRequired() {
+function isInitialAdminSetupOpen() {
   return usersRepo.countAll() === 0;
+}
+
+function getSetupStatus() {
+  if (usersRepo.countAll() === 0) {
+    return {
+      setupRequired: true,
+      hasAdmin: false,
+      hasSector: false,
+      hasData: false,
+      onboardingCompleted: false,
+      selectedSector: null,
+      storeName: '',
+    };
+  }
+
+  try {
+    return require('../repositories/onboarding.repository').getDatabaseSetupStatus();
+  } catch {
+    return {
+      setupRequired: false,
+      hasAdmin: true,
+      hasSector: true,
+      hasData: true,
+      onboardingCompleted: true,
+      selectedSector: null,
+      storeName: '',
+    };
+  }
+}
+
+function isSetupRequired() {
+  return getSetupStatus().setupRequired;
 }
 
 function generateRecoveryKey() {
@@ -129,7 +165,7 @@ function splitName(fullName) {
 }
 
 function createInitialAdmin({ username, password, fullName, phone, email }, callerId = 'default') {
-  if (!isSetupRequired()) {
+  if (!isInitialAdminSetupOpen()) {
     throw new Error('تم إنشاء حساب المدير بالفعل');
   }
   if (!username || !username.trim()) {
@@ -140,9 +176,9 @@ function createInitialAdmin({ username, password, fullName, phone, email }, call
   }
 
   const recoveryKey = generateRecoveryKey();
-  const recoveryKeyHash = bcrypt.hashSync(recoveryKey, 10);
+  const recoveryKeyHash = hashPassword(recoveryKey);
 
-  const passwordHash = bcrypt.hashSync(password, 10);
+  const passwordHash = hashPassword(password);
   usersRepo.create({
     username: username.trim(),
     passwordHash,
@@ -165,7 +201,7 @@ function createInitialAdmin({ username, password, fullName, phone, email }, call
 
 let dummyHash = null;
 function getDummyHash() {
-  if (!dummyHash) dummyHash = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
+  if (!dummyHash) dummyHash = hashPassword(crypto.randomBytes(16).toString('hex'));
   return dummyHash;
 }
 
@@ -237,6 +273,15 @@ function login(username, password, callerId = 'default', { remember = true, devi
   // Only after the password is right, so a wrong guess never reveals who is signed in.
   const owner = deviceId ? `device:${deviceId}` : `caller:${callerId}`;
   sessionService.assertUserFree(user.id, owner);
+
+  // Upgrade an old low-cost hash now that we hold the right password; a failure must not block login.
+  if (needsRehash(user.password_hash)) {
+    try {
+      usersRepo.updatePassword(user.id, hashPassword(password));
+      // Re-read so the session stamp matches what is really stored.
+      user.password_hash = usersRepo.getById(user.id)?.password_hash || user.password_hash;
+    } catch {}
+  }
 
   // Clear failed attempts upon successful login
   if (loginAttempts.delete(normUser)) saveLoginAttempts();
@@ -509,14 +554,15 @@ function refreshSession(callerOrToken = 'default') {
     const newToken = sessionService.refreshToken(oldToken);
     setSessionForCaller(callerKey, newToken);
     const decoded = sessionService.verifyToken(newToken);
+    const freshUser = usersRepo.getById(decoded.id);
     return {
       token: newToken,
       user: {
         id: decoded.id,
         username: decoded.username,
-        role: usersRepo.getById(decoded.id)?.system_role_key || decoded.role,
-        systemRoleKey: usersRepo.getById(decoded.id)?.system_role_key || null,
-        permissions: getPermissionsForUser(usersRepo.getById(decoded.id) || {}),
+        role: freshUser?.system_role_key || decoded.role,
+        systemRoleKey: freshUser?.system_role_key || null,
+        permissions: getPermissionsForUser(freshUser || {}),
         forcePasswordChange: decoded.forcePasswordChange === true,
       },
     };
@@ -674,7 +720,7 @@ function addCashier({
     if (systemRoleKey === 'admin') throw new Error('لا يمكن تعيين دور مدير النظام كدور وظيفي');
   }
 
-  const passwordHash = bcrypt.hashSync(password, 10);
+  const passwordHash = hashPassword(password);
   usersRepo.create({
     username: username.trim(),
     passwordHash,
@@ -743,8 +789,9 @@ function resetUserPassword({ userId, password }) {
     throw new Error('كلمة المرور لازم تكون 6 أحرف على الأقل');
   }
 
-  usersRepo.updatePassword(userId, bcrypt.hashSync(password, 10));
+  usersRepo.updatePassword(userId, hashPassword(password));
   usersRepo.setForcePasswordChange(userId, true);
+  sessionService.invalidateUser?.(userId);
   return { success: true };
 }
 
@@ -760,7 +807,11 @@ function toggleUserActive(userId) {
   const target = users.find((u) => u.id === userId);
   if (!target) throw new Error('المستخدم غير موجود');
 
-  usersRepo.setActive(userId, target.is_active === 0);
+  const nextActive = target.is_active === 0;
+  usersRepo.setActive(userId, nextActive);
+  if (!nextActive) {
+    sessionService.invalidateUser?.(userId);
+  }
   return { success: true };
 }
 
@@ -785,6 +836,7 @@ function removeUser(userId) {
   const target = usersRepo.getDetails(userId);
   if (!target) throw new Error('المستخدم غير موجود');
   usersRepo.setActive(userId, false);
+  sessionService.invalidateUser?.(userId);
   return { success: true };
 }
 
@@ -827,7 +879,7 @@ function updateProfile({ currentPassword, newUsername, newPassword }, callerOrTo
     if (newPassword.length < 6) {
       throw new Error('كلمة المرور الجديدة يجب أن تكون 6 أحرف على الأقل');
     }
-    currentHash = bcrypt.hashSync(newPassword, 10);
+    currentHash = hashPassword(newPassword);
     usersRepo.updatePassword(user.id, currentHash);
     usersRepo.clearForcePasswordChange(user.id);
   }
@@ -910,7 +962,7 @@ function changePassword(newPassword, callerOrToken = 'default') {
     throw new Error('كلمة المرور لازم تكون 6 أحرف على الأقل');
   }
 
-  const newHash = bcrypt.hashSync(newPassword, 10);
+  const newHash = hashPassword(newPassword);
   usersRepo.updatePassword(session.id, newHash);
   usersRepo.clearForcePasswordChange(session.id);
 
@@ -982,7 +1034,19 @@ function isOpenRecoveryChallenge(challengeCode, now = Date.now()) {
   return [0, 1].some((daysAgo) => utcDateStamp(new Date(now - daysAgo * 24 * 60 * 60 * 1000)) === stored.date);
 }
 
+const RECOVERY_LOCKOUT_KEY = 'recovery:admin';
+
+function assertRecoveryNotLocked() {
+  loadLoginAttempts();
+  const attemptInfo = loginAttempts.get(RECOVERY_LOCKOUT_KEY);
+  if (attemptInfo && attemptInfo.lockoutUntil && Date.now() < attemptInfo.lockoutUntil) {
+    const remainingSeconds = Math.ceil((attemptInfo.lockoutUntil - Date.now()) / 1000);
+    throw new Error(`تم قفل استرداد الحساب مؤقتًا بسبب كثرة المحاولات الخاطئة. يرجى المحاولة بعد ${remainingSeconds} ثانية.`);
+  }
+}
+
 function resetAdminPasswordWithRecoveryKey({ recoveryKey, newPassword }) {
+  assertRecoveryNotLocked();
   if (!recoveryKey || !recoveryKey.trim()) {
     throw new Error('مفتاح الطوارئ مطلوب');
   }
@@ -1003,16 +1067,29 @@ function resetAdminPasswordWithRecoveryKey({ recoveryKey, newPassword }) {
 
   const isValid = bcrypt.compareSync(cleanKey, admin.recovery_key_hash);
   if (!isValid) {
+    try {
+      require('./audit.service').logAction({
+        actionType: 'failed_login',
+        title: 'محاولة استرداد مدير فاشلة',
+        details: 'مفتاح طوارئ غير صحيح أثناء استرداد حساب المدير',
+        userId: admin.id,
+        username: admin.username,
+        severity: 'danger',
+      });
+    } catch {}
+    recordFailedLoginAttempt(RECOVERY_LOCKOUT_KEY);
     throw new Error('مفتاح الاسترداد غير صحيح. تأكد من إدخال الرمز المطبوع بدقة');
   }
 
-  const newHash = bcrypt.hashSync(newPassword, 10);
+  if (loginAttempts.delete(RECOVERY_LOCKOUT_KEY)) saveLoginAttempts();
+  const newHash = hashPassword(newPassword);
   usersRepo.updatePassword(admin.id, newHash);
   usersRepo.clearForcePasswordChange(admin.id);
+  sessionService.invalidateUser?.(admin.id);
 
   // Generate a fresh new recovery key for future emergency
   const nextRecoveryKey = generateRecoveryKey();
-  const nextRecoveryKeyHash = bcrypt.hashSync(nextRecoveryKey, 10);
+  const nextRecoveryKeyHash = hashPassword(nextRecoveryKey);
   usersRepo.updateRecoveryKeyHash(admin.id, nextRecoveryKeyHash);
 
   return {
@@ -1023,6 +1100,7 @@ function resetAdminPasswordWithRecoveryKey({ recoveryKey, newPassword }) {
 }
 
 function resetAdminPasswordWithChallenge({ challengeCode, responseOtp, newPassword }) {
+  assertRecoveryNotLocked();
   if (!challengeCode || !challengeCode.trim()) {
     throw new Error('رمز التحدي غير صحيح');
   }
@@ -1038,6 +1116,15 @@ function resetAdminPasswordWithChallenge({ challengeCode, responseOtp, newPasswo
   const cleanChallenge = challengeCode.trim().toUpperCase();
   const isValid = isOpenRecoveryChallenge(cleanChallenge) && verifyRecoveryChallengeResponse(cleanChallenge, responseOtp);
   if (!isValid) {
+    try {
+      require('./audit.service').logAction({
+        actionType: 'failed_login',
+        title: 'محاولة استرداد دعم فني فاشلة',
+        details: 'كود استجابة دعم فني غير صحيح أو منتهي الصلاحية',
+        severity: 'danger',
+      });
+    } catch {}
+    recordFailedLoginAttempt(RECOVERY_LOCKOUT_KEY);
     throw new Error('كود الاستجابة غير صحيح أو منتهي الصلاحية. تواصل مع الدعم الفني');
   }
 
@@ -1046,16 +1133,18 @@ function resetAdminPasswordWithChallenge({ challengeCode, responseOtp, newPasswo
     throw new Error('لم يتم العثور على حساب المدير في النظام');
   }
 
+  if (loginAttempts.delete(RECOVERY_LOCKOUT_KEY)) saveLoginAttempts();
   // Used up: the next request gets a new nonce, so this response is dead.
   settingsRepo.set(RECOVERY_CHALLENGE_KEY, '');
 
-  const newHash = bcrypt.hashSync(newPassword, 10);
+  const newHash = hashPassword(newPassword);
   usersRepo.updatePassword(admin.id, newHash);
   usersRepo.clearForcePasswordChange(admin.id);
+  sessionService.invalidateUser?.(admin.id);
 
   // Generate a fresh recovery key and save it
   const nextRecoveryKey = generateRecoveryKey();
-  const nextRecoveryKeyHash = bcrypt.hashSync(nextRecoveryKey, 10);
+  const nextRecoveryKeyHash = hashPassword(nextRecoveryKey);
   usersRepo.updateRecoveryKeyHash(admin.id, nextRecoveryKeyHash);
 
   return {
@@ -1075,6 +1164,8 @@ module.exports = {
   login,
   verifyPassword,
   logout,
+  isInitialAdminSetupOpen,
+  getSetupStatus,
   isSetupRequired,
   createInitialAdmin,
   generateRecoveryKey,

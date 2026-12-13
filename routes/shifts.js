@@ -1,6 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const shiftsService = require('../electron/services/shifts.service');
+const {
+  validateExpress,
+  shiftOpenBodySchema,
+  shiftCloseBodySchema,
+  shiftExpenseBodySchema,
+  shiftListQuerySchema,
+} = require('../electron/validators/zod');
 
 router.get('/shifts/current', (req, res, next) => {
   try {
@@ -11,7 +18,7 @@ router.get('/shifts/current', (req, res, next) => {
   }
 });
 
-router.post('/shifts/open', (req, res, next) => {
+router.post('/shifts/open', validateExpress({ body: shiftOpenBodySchema }), (req, res, next) => {
   try {
     const result = shiftsService.openShift(req.body);
     res.status(201).json({ success: true, shift: result });
@@ -20,7 +27,7 @@ router.post('/shifts/open', (req, res, next) => {
   }
 });
 
-router.post('/shifts/close', (req, res, next) => {
+router.post('/shifts/close', validateExpress({ body: shiftCloseBodySchema }), (req, res, next) => {
   try {
     const result = shiftsService.closeShift(req.body);
     res.json({ success: true, result });
@@ -29,7 +36,7 @@ router.post('/shifts/close', (req, res, next) => {
   }
 });
 
-router.post('/shifts/expenses', (req, res, next) => {
+router.post('/shifts/expenses', validateExpress({ body: shiftExpenseBodySchema }), (req, res, next) => {
   try {
     const result = shiftsService.addShiftExpense(req.body);
     res.status(201).json({ success: true, expenseId: result });
@@ -46,7 +53,7 @@ router.get('/shifts/kpis', (req, res, next) => {
   }
 });
 
-router.get('/shifts', (req, res, next) => {
+router.get('/shifts', validateExpress({ query: shiftListQuerySchema }), (req, res, next) => {
   try {
     res.json(shiftsService.getAllShifts(req.query));
   } catch (err) {

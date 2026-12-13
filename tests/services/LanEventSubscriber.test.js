@@ -1,8 +1,15 @@
 'use strict';
 
 const http = require('node:http');
+const https = require('node:https');
+const fs = require('node:fs');
+const os = require('node:os');
+const path = require('node:path');
 const WebSocket = require('ws');
 const { LanEventSubscriber } = require('../../electron/services/realtime/LanEventSubscriber');
+const { LanEventBroadcaster } = require('../../electron/services/realtime/LanEventBroadcaster');
+const { getOrCreateCert } = require('../../electron/security/sslCert');
+const tlsPin = require('../../electron/security/tlsPin');
 
 describe('LanEventSubscriber (Client Real-Time WebSocket Engine)', () => {
   let server;
@@ -97,5 +104,77 @@ describe('LanEventSubscriber (Client Real-Time WebSocket Engine)', () => {
     });
 
     subscriber.start(targetUrl);
+  });
+
+  describe('TLS pinning and Bearer token auth over WSS', () => {
+    let tmpDir;
+    let tlsServer;
+    let broadcaster;
+    let baseUrl;
+    let pin;
+
+    beforeEach(async () => {
+      tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fox-ws-tls-'));
+      const creds = getOrCreateCert(tmpDir);
+      tlsServer = https.createServer({ key: creds.key, cert: creds.cert });
+      broadcaster = new LanEventBroadcaster({ heartbeatIntervalMs: 5000 });
+      broadcaster.attach(tlsServer, '/ws', {
+        authenticate: (req) => (req.headers.authorization === 'Bearer ws-secret-token' ? { id: 1, role: 'cashier' } : null),
+      });
+      await new Promise((resolve) => tlsServer.listen(0, '127.0.0.1', resolve));
+      baseUrl = `https://127.0.0.1:${tlsServer.address().port}`;
+      pin = await tlsPin.fetchServerCertificate(baseUrl);
+    });
+
+    afterEach(async () => {
+      subscriber.stop();
+      broadcaster.close();
+      tlsServer.closeIdleConnections?.();
+      await new Promise((resolve) => tlsServer.close(resolve));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    });
+
+    test('connects over WSS when pinned cert and Bearer token are valid and receives events', (done) => {
+      const unsubscribe = subscriber.addListener((event) => {
+        if (event.type === 'SUBSCRIBER_CONNECTED') {
+          broadcaster.broadcast('SALE_COMPLETED', { saleId: 501 });
+        } else if (event.type === 'SALE_COMPLETED') {
+          expect(event.data.saleId).toBe(501);
+          unsubscribe();
+          done();
+        }
+      });
+
+      subscriber.start(baseUrl, { token: 'ws-secret-token', pin, deviceId: 'dev-1' });
+    });
+
+    test('stops reconnecting cleanly on 401 unauthorized token', (done) => {
+      const unsubscribe = subscriber.addListener((event) => {
+        if (event.type === 'SUBSCRIBER_AUTH_FAILED') {
+          expect(event.data.statusCode).toBe(401);
+          expect(subscriber.getStatus().isStopped).toBe(true);
+          expect(subscriber.getStatus().isConnected).toBe(false);
+          unsubscribe();
+          done();
+        }
+      });
+
+      subscriber.start(baseUrl, { token: 'wrong-token', pin });
+    });
+
+    test('rejects WSS connection when pinned certificate fingerprint does not match', (done) => {
+      const forgedPin = { ...pin, fingerprint256: Array(32).fill('00').join(':') };
+      const warnSpy = jest.spyOn(console, 'warn').mockImplementation(() => {});
+
+      subscriber.start(baseUrl, { token: 'ws-secret-token', pin: forgedPin });
+
+      setTimeout(() => {
+        expect(subscriber.getStatus().isConnected).toBe(false);
+        expect(broadcaster.getStatus().clientCount).toBe(0);
+        subscriber.stop();
+        warnSpy.mockRestore();
+        done();
+      }, 250);
+    });
   });
 });

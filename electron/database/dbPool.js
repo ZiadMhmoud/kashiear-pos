@@ -3,17 +3,83 @@
  * Master/Slave (Primary & Replica) Architecture with Read/Write Splitting
  */
 
+const fs = require('node:fs');
 const path = require('node:path');
 require('dotenv').config({ path: path.join(__dirname, '../../.env') });
 const { Pool } = require('pg');
 
+const INSECURE_DB_PASSWORDS = new Set(['', 'postgres', 'your_secure_db_password_here', '123456', 'admin123', 'password']);
+
+function isLocalHost(host) {
+  const normalized = String(host || 'localhost').trim().toLowerCase();
+  return (
+    normalized === 'localhost'
+    || normalized === '127.0.0.1'
+    || normalized === '::1'
+    || normalized.startsWith('/')
+  );
+}
+
+function resolveSslConfig(host, env = process.env) {
+  const mode = String(env.PGSSLMODE || '').trim().toLowerCase();
+  const caPath = String(env.PGSSLROOTCERT || '').trim();
+  const isProd = env.NODE_ENV === 'production';
+  const local = isLocalHost(host);
+
+  if (mode === 'disable') {
+    if (isProd && !local && env.PG_ALLOW_INSECURE_REMOTE !== 'true') {
+      throw new Error('لا يُسمح بتعطيل TLS (PGSSLMODE=disable) عند الاتصال بقاعدة PostgreSQL بعيدة في الإنتاج');
+    }
+    return false;
+  }
+
+  const requireSsl = ['require', 'verify-ca', 'verify-full'].includes(mode) || (isProd && !local);
+  if (!requireSsl) {
+    return false;
+  }
+
+  const ssl = {
+    rejectUnauthorized: mode === 'verify-ca' || mode === 'verify-full' || env.PG_SSL_REJECT_UNAUTHORIZED !== 'false',
+  };
+  if (caPath) {
+    ssl.ca = fs.readFileSync(path.resolve(caPath), 'utf8');
+  }
+  return ssl;
+}
+
+function assertProductionDatabasePolicy(env = process.env) {
+  if (env.NODE_ENV !== 'production') return;
+
+  const user = String(env.PGUSER || 'postgres').trim();
+  const password = String(env.PGPASSWORD || '');
+  const primaryHost = env.PGHOST || 'localhost';
+  const replicaHost = env.PG_REPLICA_HOST || primaryHost;
+
+  if (user === 'postgres' && env.PG_ALLOW_SUPERUSER !== 'true') {
+    throw new Error('في بيئة الإنتاج يجب استخدام مستخدم PostgreSQL بصلاحيات محدودة وليس حساب postgres (Superuser)');
+  }
+  if (INSECURE_DB_PASSWORDS.has(password.trim())) {
+    throw new Error('في بيئة الإنتاج يجب ضبط كلمة مرور قوية في PGPASSWORD وعدم تركها فارغة أو افتراضية');
+  }
+
+  resolveSslConfig(primaryHost, env);
+  resolveSslConfig(replicaHost, env);
+}
+
+const primaryHost = process.env.PGHOST || 'localhost';
+const replicaHost = process.env.PG_REPLICA_HOST || primaryHost;
+const statementTimeoutMs = Number(process.env.PG_STATEMENT_TIMEOUT_MS) || 15000;
+
 // 1. Primary DB Pool Configuration (Master - Writes, Updates, Transactions)
 const masterConfig = {
   user: process.env.PGUSER || 'postgres',
-  host: process.env.PGHOST || 'localhost',
+  host: primaryHost,
   database: process.env.PGDATABASE || 'kashiear_pos',
   password: process.env.PGPASSWORD || '',
   port: Number(process.env.PGPORT) || 5432,
+  ssl: resolveSslConfig(primaryHost, process.env),
+  statement_timeout: statementTimeoutMs,
+  application_name: 'foxcloud-central-write',
   max: 20, // Max concurrent connections
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
@@ -22,10 +88,13 @@ const masterConfig = {
 // 2. Read Replica DB Pool Configuration (Slave - Heavy Reads, Analytics, Reports)
 const replicaConfig = {
   user: process.env.PGUSER || 'postgres',
-  host: process.env.PG_REPLICA_HOST || process.env.PGHOST || 'localhost',
+  host: replicaHost,
   database: process.env.PGDATABASE || 'kashiear_pos',
   password: process.env.PGPASSWORD || '',
   port: Number(process.env.PG_REPLICA_PORT) || Number(process.env.PGPORT) || 5432,
+  ssl: resolveSslConfig(replicaHost, process.env),
+  statement_timeout: statementTimeoutMs,
+  application_name: 'foxcloud-central-read',
   max: 30, // Higher pool size for concurrent read operations
   idleTimeoutMillis: 30000,
   connectionTimeoutMillis: 5000,
@@ -108,6 +177,7 @@ async function checkHealth() {
 }
 
 async function ensureDatabaseReady({ timeoutMs = 15000 } = {}) {
+  assertProductionDatabasePolicy(process.env);
   const health = await checkHealth();
   const primaryError = health.primary.error;
   const replicaError = health.replica.error;
@@ -136,6 +206,13 @@ async function ensureDatabaseReady({ timeoutMs = 15000 } = {}) {
   return health;
 }
 
+async function closePools() {
+  await Promise.allSettled([
+    writePool.end(),
+    readPool.end(),
+  ]);
+}
+
 module.exports = {
   writePool,
   readPool,
@@ -143,4 +220,8 @@ module.exports = {
   queryRead,
   checkHealth,
   ensureDatabaseReady,
+  closePools,
+  isLocalHost,
+  resolveSslConfig,
+  assertProductionDatabasePolicy,
 };

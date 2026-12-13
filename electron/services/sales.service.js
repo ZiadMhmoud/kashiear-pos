@@ -359,7 +359,7 @@ function createSale({
         }
       }
 
-      if (workOrder) require('./autoWorkshop.service').settleOrder(workOrder.id, saleId);
+      if (workOrder) require('./autoWorkshop.service').settleOrder(workOrder.id, saleId, session);
 
       // Inside the transaction: if the package cannot pay, the sale is not saved either.
       if (subscriptionId) {
@@ -430,8 +430,22 @@ function createSale({
 }
 
 function getSaleById(saleId) {
-  requireAuth();
-  return salesRepo.getById(saleId);
+  const session = requireAuth();
+  const parsedSaleId = Number(saleId);
+  if (!Number.isSafeInteger(parsedSaleId) || parsedSaleId <= 0) {
+    throw new Error('رقم الفاتورة غير صالح');
+  }
+  const sale = salesRepo.getById(parsedSaleId);
+  if (
+    sale
+    && session?.role !== 'admin'
+    && session?.branchId != null
+    && sale.branch_id != null
+    && Number(sale.branch_id) !== Number(session.branchId)
+  ) {
+    throw new Error('غير مصرح بعرض فاتورة تخص فرعاً آخر');
+  }
+  return sale;
 }
 
 module.exports = { createSale, getSaleById };

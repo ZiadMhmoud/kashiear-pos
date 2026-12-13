@@ -9,9 +9,10 @@ let online = typeof navigator === 'undefined' ? true : navigator.onLine;
 let timer = null;
 
 async function refresh() {
-  let reachable = null;
-  try { reachable = (await getConnectionState())?.reachable ?? null; } catch { /* keep the browser's answer */ }
-  const next = navigator.onLine && reachable !== false;
+  // The main process decides (network card + licence server). The browser's flag only stands in when it cannot answer.
+  let state = null;
+  try { state = await getConnectionState(); } catch { /* keep the browser's answer */ }
+  const next = typeof state?.online === 'boolean' ? state.online : navigator.onLine && state?.reachable !== false;
   if (next === online) return;
   online = next;
   listeners.forEach((listener) => listener(online));

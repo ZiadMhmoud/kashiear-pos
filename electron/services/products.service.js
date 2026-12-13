@@ -9,6 +9,7 @@ const { findOrCreateByName } = require('./categories.service');
 const { db } = require('../database/db');
 const { transactionOf } = require('../database/transaction');
 const inventoryRepo = require('../repositories/inventory.repository');
+const recipesRepo = require('../repositories/recipes.repository');
 const {
   addProductVariantSchema,
   addProductWithVariantSchema,
@@ -133,6 +134,12 @@ function addProductWithVariant(data) {
   requireName(data);
   validateVariant(data);
   const input = addProductWithVariantSchema.validate(data);
+  const isDish = input.kind === 'menu';
+  // A dish has no stock or purchase price of its own: its recipe's ingredients carry both.
+  if (isDish) {
+    input.stockQuantity = 0;
+    input.purchasePrice = 0;
+  }
   requireOpeningStockRight(input.stockQuantity);
   const imagePath = safeImagePath(input.imagePath);
   const purchasePrice = canSeeCost(access.session) ? Number(input.purchasePrice || 0) : 0;
@@ -145,6 +152,7 @@ function addProductWithVariant(data) {
       description: input.description,
       categoryId,
       imagePath,
+      kind: input.kind,
     });
 
     const variantId = variantsRepo.create({
@@ -297,6 +305,17 @@ function addVariantsBulk(productId, data = {}) {
   return { created: created.length, skipped: combos.length - fresh.length, variants: created };
 }
 
+// A dish with a recipe can't become an ingredient, and an ingredient used in a recipe can't become a dish.
+function assertCanMoveTo(productId, kind) {
+  const variants = variantsRepo.getByProductId(productId);
+  if (kind === 'stock' && variants.some((v) => recipesRepo.hasRecipe(v.id))) {
+    throw new Error('الطبق ده ليه وصفة. شيل الوصفة الأول لو عايز تنقله للمكونات');
+  }
+  if (kind === 'menu' && variants.some((v) => recipesRepo.isIngredient(v.id))) {
+    throw new Error('الصنف ده مكون في وصفة طبق، فمينفعش يتنقل للمنيو');
+  }
+}
+
 function updateProduct(productId, data) {
   const access = requireProductAccess('products.edit');
   requireName(data);
@@ -315,8 +334,17 @@ function updateProduct(productId, data) {
   const description = next.description === undefined ? product.description : next.description;
   const categoryId = findOrCreateByName(next.categoryName);
   const reason = cleanReason(next.reason);
+  const moveTo = next.kind && next.kind !== (product.kind || 'stock') ? next.kind : null;
+  if (moveTo) assertCanMoveTo(product.id, moveTo);
 
   transactionOf(db).wrap(() => {
+    if (moveTo) {
+      productsRepo.setKind(product.id, moveTo);
+      changeLog.record({
+        ...actor(access), productId: product.id, action: 'update', field: 'kind',
+        oldValue: product.kind || 'stock', newValue: moveTo, reason,
+      });
+    }
     productsRepo.update(product.id, {
       name: next.name,
       description,

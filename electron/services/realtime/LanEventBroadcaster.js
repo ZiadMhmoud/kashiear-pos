@@ -16,17 +16,21 @@ const { logInfo } = require('../logInfo');
  */
 
 const WebSocket = require('ws');
+const { validateRequestOrigin } = require('../../security/csrfProtection');
+const { normalizeOrigin } = require('../../security/corsPolicy');
 
 class LanEventBroadcaster {
   /**
    * @param {Object} [options]
    * @param {number} [options.heartbeatIntervalMs=15000] Interval for ping/pong keepalive
+   * @param {Function} [options.authenticate] Optional upgrade authenticator (req) => session | null
    */
-  constructor({ heartbeatIntervalMs = 15000 } = {}) {
+  constructor({ heartbeatIntervalMs = 15000, authenticate = null } = {}) {
     this.wss = null;
     this.clients = new Set();
     this.heartbeatIntervalMs = heartbeatIntervalMs;
     this.heartbeatTimer = null;
+    this._authenticate = typeof authenticate === 'function' ? authenticate : null;
     this._isDestroyed = false;
   }
 
@@ -35,19 +39,42 @@ class LanEventBroadcaster {
    *
    * @param {import('node:https').Server | import('node:http').Server} server
    * @param {string} [path='/ws'] Path endpoint for WebSocket connections
+   * @param {Object} [options]
+   * @param {Function} [options.authenticate] Optional upgrade authenticator (req) => session | null
    */
-  attach(server, path = '/ws') {
+  attach(server, path = '/ws', options = {}) {
     if (!server) {
       throw new Error('[LanEventBroadcaster] Target HTTP/S server instance is required');
     }
 
     this.close();
     this._isDestroyed = false;
+    const authenticate = typeof options.authenticate === 'function' ? options.authenticate : this._authenticate;
 
     this.wss = new WebSocket.Server({
       server,
       path,
       maxPayload: 1024 * 1024, // 1MB maximum payload for security
+      verifyClient: (info, done) => {
+        const originCheck = validateRequestOrigin(info.req);
+        const rawOrigin = info.req?.headers?.origin;
+        const hasCookie = Boolean(info.req?.headers?.cookie);
+        // Reject cross-site WebSocket handshakes and cookie-authenticated Origin: null upgrades (CSWSH).
+        if (originCheck === false || (hasCookie && rawOrigin && normalizeOrigin(rawOrigin) === 'null')) {
+          return done(false, 403, 'Forbidden');
+        }
+        if (!authenticate) {
+          return done(true);
+        }
+        return Promise.resolve()
+          .then(() => authenticate(info.req))
+          .then((session) => {
+            if (!session) return done(false, 401, 'Unauthorized');
+            info.req.wsSession = session;
+            return done(true);
+          })
+          .catch(() => done(false, 401, 'Unauthorized'));
+      },
     });
 
     this.wss.on('connection', (socket, req) => {
@@ -78,6 +105,7 @@ class LanEventBroadcaster {
     socket.isAlive = true;
     socket.remoteIp = req.socket.remoteAddress;
     socket.connectedAt = Date.now();
+    socket.session = req.wsSession || null;
 
     socket.on('pong', () => {
       socket.isAlive = true;

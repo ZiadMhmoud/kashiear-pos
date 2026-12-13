@@ -59,7 +59,13 @@ describe('work order screen, ready for production', () => {
     fireEvent.click(screen.getByLabelText(/احفظها في خدماتنا/));
     fireEvent.click(screen.getByRole('button', { name: 'إضافة' }));
     await waitFor(() => expect(api.saveLaborPresets).toHaveBeenCalledWith([{ description: 'ضبط زوايا', price: 300, hours: 1 }]));
-    await waitFor(() => expect(api.addWorkOrderLine).toHaveBeenCalledWith(5, { kind: 'labor', description: 'ضبط زوايا', quantity: 1, unit_price: 300 }));
+    await waitFor(() => expect(api.addWorkOrderLine).toHaveBeenCalledWith(5, expect.objectContaining({
+      kind: 'labor',
+      description: 'ضبط زوايا',
+      quantity: 1,
+      unit_price: 300,
+      idempotencyKey: expect.any(String),
+    })));
   });
 
   it('a cashier cannot save to the price list and does not see purchase-order buttons', async () => {

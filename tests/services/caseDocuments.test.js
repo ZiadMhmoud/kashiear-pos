@@ -65,11 +65,38 @@ describe('case documents', () => {
     casesService.downloadDocument(doc.id, out);
     expect(fs.readFileSync(out, 'utf8')).toBe('one');
     await casesService.openDocument(doc.id, 2);
-    expect(fs.readFileSync(shell.openPath.mock.calls[0][0], 'utf8')).toBe('two');
+    const openedPath = shell.openPath.mock.calls[0][0];
+    expect(openedPath).toContain(path.join('open-files', 'fox-open-'));
+    expect(fs.readFileSync(openedPath, 'utf8')).toBe('two');
   });
 
   test('refuses file types the archive does not accept', () => {
     expect(() => casesService.createDocument({ case_id: caseId, title: 'x', source_path: write('run.exe', 'MZ') })).toThrow(/نوع الملف غير مدعوم/);
+  });
+
+  test('refuses document content that does not match its allowed extension', () => {
+    expect(() => casesService.createDocument({
+      case_id: caseId,
+      title: 'ملف مزيف',
+      source_path: write('fake.pdf', 'MZ not a PDF'),
+    })).toThrow('محتوى الملف لا يطابق نوعه');
+  });
+
+  test('rejects a document above the byte limit before reading it into memory', () => {
+    const oversized = path.join(mockUserData, 'oversized.txt');
+    const fd = fs.openSync(oversized, 'w');
+    try {
+      fs.writeSync(fd, 'text');
+      fs.ftruncateSync(fd, 25 * 1024 * 1024 + 1);
+    } finally {
+      fs.closeSync(fd);
+    }
+
+    expect(() => casesService.createDocument({
+      case_id: caseId,
+      title: 'ملف كبير',
+      source_path: oversized,
+    })).toThrow('يجب ألا يتجاوز حجم الملف 25 ميجابايت');
   });
 
   test('refuses an empty file and a missing path', () => {

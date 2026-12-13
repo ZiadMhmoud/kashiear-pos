@@ -123,6 +123,17 @@ h2{margin:0 0 12px;font-size:17px;font-weight:800}
 .note svg{inline-size:18px;block-size:18px;stroke:var(--or);fill:none;stroke-width:2;flex:none}
 .foot{text-align:center;color:var(--mut);font-size:12.5px;margin:4px 8px 0}
 .foot a{color:inherit}
+.conn{display:flex;align-items:center;justify-content:space-between;gap:8px;padding:8px 14px;border-radius:14px;font-size:12.5px;font-weight:700;background:var(--grbg);color:var(--gr);border:1px solid rgba(47,158,107,.2)}
+.conn.off{background:#FEF2F2;color:#B91C1C;border-color:#FECACA}
+.conn .dot-l{inline-size:8px;block-size:8px;border-radius:50%;background:currentColor;flex:none}
+.facts{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.fact{background:#FFF8F0;border:1px solid var(--line);border-radius:14px;padding:12px}
+.fact small{display:block;color:var(--mut);font-size:12px;margin-bottom:2px}
+.fact b{font-size:15px;line-height:1.4;display:block}
+.flt{list-style:none;margin:0;padding:0;display:grid;gap:8px}
+.flt li{padding:10px 12px;border-radius:12px;background:#FFF8F0;border:1px solid var(--line);font-size:13.5px}
+.flt li b{display:block}
+.flt li small{display:block;color:var(--mut);margin-top:2px}
 .cf{position:absolute;inset:0;pointer-events:none;overflow:hidden}
 .cf i{position:absolute;inset-block-start:-10px;inline-size:7px;block-size:12px;border-radius:2px;animation:fall 2.6s ease-in forwards}
 @keyframes fall{to{transform:translateY(300px) rotate(540deg);opacity:0}}
@@ -140,6 +151,8 @@ var D=JSON.parse(document.getElementById("d").textContent);
 var $=function(s){return document.querySelector(s)};
 var AR="٠١٢٣٤٥٦٧٨٩";
 function e(s){return String(s==null?"":s).replace(/[&<>"']/g,function(c){return{"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]})}
+function telHref(p){return "tel:"+String(p||"").replace(/[^\d+\-\s()]/g,"")}
+function safeImg(u){var s=String(u||"").trim();return /^(?:https:\/\/|data:image\/(?:png|jpeg|webp);base64,[A-Za-z0-9+/=]+$)/i.test(s)?s:""}
 function num(n){return Number(n||0).toLocaleString("ar-EG-u-nu-latn",{maximumFractionDigits:2})}
 function tm(iso){var d=new Date(iso);return isNaN(d)?"":d.toLocaleTimeString("ar-EG-u-nu-latn",{hour:"numeric",minute:"2-digit"})}
 function dt(iso){var d=new Date(iso);return isNaN(d)?"":d.toLocaleDateString("ar-EG-u-nu-latn",{day:"numeric",month:"long",year:"numeric"})}
@@ -188,16 +201,59 @@ function confetti(box){
  for(var i=0;i<26;i++)h+='<i style="inset-inline-start:'+(Math.random()*100)+'%;background:'+cs[i%5]+';animation-delay:'+(Math.random()*.6)+'s;transform:rotate('+(Math.random()*90)+'deg)"></i>';
  var d=document.createElement("div");d.className="cf";d.innerHTML=h;box.appendChild(d);setTimeout(function(){d.remove()},3600);
 }
-var built=false,lastStatus=null,lastTl=0,shownConfetti=false;
+var built=false,lastStatus=null,lastTl=0,shownConfetti=false,connState=navigator.onLine===false?"offline":"online",lastSyncMs=Date.now(),decLock=false;
+function fmtSync(ms){var d=new Date(ms);return isNaN(d)?"الآن":d.toLocaleTimeString("ar-EG-u-nu-latn",{hour:"numeric",minute:"2-digit",second:"2-digit"})}
+function connBar(){
+ var el=$("#conn");if(!el)return;
+ var hasPoll=Boolean(document.documentElement.getAttribute("data-poll"));
+ if(!hasPoll){el.hidden=true;return}
+ el.hidden=false;
+ var isOff=connState!=="online";
+ el.className="conn"+(isOff?" off":"");
+ el.innerHTML='<span style="display:inline-flex;align-items:center;gap:6px"><i class="dot-l"></i>'+(isOff?"انقطع الاتصال — جاري إعادة الاتصال...":"متصل بالتحديث اللحظي")+'</span><small>آخر تحديث: '+e(fmtSync(lastSyncMs))+"</small>";
+}
 function shell(){
  $("#app").innerHTML=
+ '<div id="conn" class="conn rise" style="--i:0" hidden></div>'+
  '<div class="card head rise" style="--i:0" id="head"></div>'+
  '<section class="card hero rise" style="--i:1" id="hero"></section>'+
+ '<section class="card rise" style="--i:2" id="facts" hidden></section>'+
+ '<section class="card rise" style="--i:2" id="faults" hidden></section>'+
  '<div id="extra"></div><section class="card rise" style="--i:3" id="photos" hidden></section>'+
  '<section class="card rise" style="--i:4" id="timeline" hidden></section>'+
  '<section class="card rise" style="--i:5" id="summary" hidden></section>'+
  '<p class="foot rise" style="--i:6" id="foot"></p>';
  built=true;
+}
+function fmtDelivery(v){
+ if(!v)return "يُحدد بعد الفحص";
+ var norm=String(v).replace(" ","T");
+ var d=new Date(norm.indexOf("T")>=0?norm:norm+"T00:00:00");
+ if(isNaN(d))return v;
+ var day=d.toLocaleDateString("ar-EG-u-nu-latn",{weekday:"short",day:"numeric",month:"long"});
+ if(norm.indexOf("T")<0)return day;
+ return day+" · "+d.toLocaleTimeString("ar-EG-u-nu-latn",{hour:"numeric",minute:"2-digit"});
+}
+function facts(){
+ var box=$("#facts"),o=D.order||{},hasTotal=D.total!=null;
+ if(!o.expected_delivery_at&&!hasTotal){box.hidden=true;return}
+ box.hidden=false;
+ var paid=o.status==="delivered";
+ var h='<div class="facts">'+
+  '<div class="fact"><small>ميعاد التسليم المتوقع</small><b>'+e(fmtDelivery(o.expected_delivery_at))+'</b></div>'+
+  '<div class="fact"><small>'+(paid?"المبلغ المسدد":"المبلغ المتفق عليه")+'</small><b>'+num(D.total)+' ج.م</b></div>'+
+  '</div>';
+ if(box.getAttribute("data-k")!==h){box.setAttribute("data-k",h);box.innerHTML=h}
+}
+function faults(){
+ var box=$("#faults"),list=D.faults||[],o=D.order||{};
+ if(!list.length&&o.diagnosis){list=[{title:o.diagnosis}]}
+ if(!list.length){box.hidden=true;return}
+ box.hidden=false;
+ var h="<h2>الأعطال المكتشفة</h2><ul class='flt'>"+list.map(function(f){
+  return "<li><b>"+e(f.title)+"</b>"+(f.note?"<small>"+e(f.note)+"</small>":"")+"</li>";
+ }).join("")+"</ul>";
+ if(box.getAttribute("data-k")!==h){box.setAttribute("data-k",h);box.innerHTML=h}
 }
 function head(){
  var o=D.order||{},v=D.vehicle||{},s=D.shop||{};
@@ -242,7 +298,7 @@ function extra(){
   if(s.address)h+='<div class="info"><div class="ic">'+ic("pin")+"</div><div><b>العنوان</b><span>"+e(s.address)+"</span></div></div>";
   if(s.hours)h+='<div class="info"><div class="ic">'+ic("clock")+"</div><div><b>مواعيد العمل</b><span>"+e(s.hours)+"</span></div></div>";
   if(s.address)h+='<a class="btn p" target="_blank" rel="noopener" href="https://www.google.com/maps/search/?api=1&query='+encodeURIComponent(s.address)+'">'+ic("nav")+"الاتجاهات إلى الورشة</a>";
-  if(s.phone)h+='<a class="btn" href="tel:'+e(s.phone)+'">'+ic("phone")+"اتصل بنا  <bdi>"+e(s.phone)+"</bdi></a>";
+  if(s.phone)h+='<a class="btn" href="'+e(telHref(s.phone))+'">'+ic("phone")+"اتصل بنا  <bdi>"+e(s.phone)+"</bdi></a>";
   h+="</section>";
  }else if(o.status==="awaiting_approval"){
   var du=document.documentElement.getAttribute("data-decision"),dec=D.decision;
@@ -254,22 +310,25 @@ function extra(){
   var iv=D.invoice;
   h='<section class="card rise" style="--i:2"><div class="inv"><div style="display:flex;gap:12px;align-items:center"><div class="ic">'+ic("doc")+'</div><div><b>الفاتورة #'+e(iv.number)+'</b><div class="mut">'+e(dt(iv.at))+" · "+e(tm(iv.at))+'</div></div></div><span class="chip g">مدفوعة</span></div>'+
    '<div class="paidrow"><span class="mut">المبلغ المدفوع نقدًا</span><b><span id="due" data-v="0">0</span> <small>ج.م</small></b></div>'+
-   '<button class="btn p" type="button" onclick="window.print()">'+ic("dl")+"تنزيل الفاتورة (PDF)</button>"+
+   '<button class="btn p" type="button" id="dl">'+ic("dl")+"تنزيل الفاتورة (PDF)</button>"+
    (D.next_service?'<p class="note">'+ic("cal")+"<span>"+e(D.next_service)+"</span></p>":"")+"</section>";
  }
  if(box.getAttribute("data-k")!==h){box.setAttribute("data-k",h);box.innerHTML=h}
  countUp($("#due"),o.status==="delivered"?(D.invoice&&D.invoice.total):o.status==="awaiting_approval"?D.total:D.due);
+ var dlBtn=$("#dl");if(dlBtn)dlBtn.onclick=function(){window.print()};
  var du2=document.documentElement.getAttribute("data-decision");
  ["ap","dc"].forEach(function(id){var b=$("#"+id);if(!b)return;b.onclick=function(){
-  var x=id==="ap"?"approve":"decline";b.disabled=true;
-  fetch(du2,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({decision:x})}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(){D.decision=x;extra()}).catch(function(){b.disabled=false;var m=$("#decerr");if(m)m.textContent="تعذر إرسال القرار. جرّب تاني."});
+  if(decLock)return;decLock=true;
+  ["ap","dc"].forEach(function(k){var xBtn=$("#"+k);if(xBtn)xBtn.disabled=true});
+  var x=id==="ap"?"approve":"decline";
+  fetch(du2,{method:"POST",headers:{"Content-Type":"application/json"},body:JSON.stringify({decision:x})}).then(function(r){if(!r.ok)throw 0;return r.json()}).then(function(){D.decision=x;extra()}).catch(function(){decLock=false;["ap","dc"].forEach(function(k){var xBtn=$("#"+k);if(xBtn)xBtn.disabled=false});var m=$("#decerr");if(m)m.textContent="تعذر إرسال القرار. جرّب تاني."});
  }});
 }
 function photos(){
  var box=$("#photos"),ph=D.photos||[];
  if(!ph.length){box.hidden=true;return}
  var key=ph.map(function(p){return p.id}).join(",");if(box.getAttribute("data-k")===key)return;box.setAttribute("data-k",key);box.hidden=false;
- var sl=ph.map(function(p){return '<div class="sl"><div class="im"><img loading="lazy" alt="" src="'+e(p.src)+'"><span class="tag'+(p.phase==="after"?" a":"")+'">'+(p.phase==="after"?"بعد":"قبل")+"</span></div>"+(p.caption?"<p>"+e(p.caption)+"</p>":"")+"</div>"}).join("");
+ var sl=ph.map(function(p){return '<div class="sl"><div class="im"><img loading="lazy" alt="" src="'+e(safeImg(p.src))+'"><span class="tag'+(p.phase==="after"?" a":"")+'">'+(p.phase==="after"?"بعد":"قبل")+"</span></div>"+(p.caption?"<p>"+e(p.caption)+"</p>":"")+"</div>"}).join("");
  box.innerHTML='<div style="display:flex;justify-content:space-between;align-items:baseline"><h2>صور من الورشة</h2><span class="mut">'+(ph.length>1?"مرّر لرؤية المزيد":"")+'</span></div><div class="car-sl">'+sl+'</div><div class="dots">'+ph.map(function(_,i){return "<i"+(i?"":' class="on"')+"></i>"}).join("")+"</div>";
  var sc=box.querySelector(".car-sl"),dots=box.querySelectorAll(".dots i");
  sc.addEventListener("scroll",function(){var w=sc.children[0].getBoundingClientRect().width+10,i=Math.min(dots.length-1,Math.round(Math.abs(sc.scrollLeft)/w));dots.forEach(function(d,k){d.classList.toggle("on",k===i)})},{passive:true});
@@ -298,35 +357,88 @@ function summary(){
  countUp($("#tot"),D.total);
 }
 function foot(){
- var s=D.shop||{};$("#foot").innerHTML="هذه الصفحة خاصة بك ولا تحتاج إلى حساب."+(s.phone?' للاستفسار تواصل معنا على <a href="tel:'+e(s.phone)+'"><bdi>'+e(s.phone)+"</bdi></a>.":"");
+ var s=D.shop||{};$("#foot").innerHTML="هذه الصفحة خاصة بك ولا تحتاج إلى حساب."+(s.phone?' للاستفسار تواصل معنا على <a href="'+e(telHref(s.phone))+'"><bdi>'+e(s.phone)+"</bdi></a>.":"");
 }
-function render(){if(!built)shell();head();hero();extra();photos();timeline();summary();foot();document.title=((D.vehicle&&D.vehicle.plate)||"")+" · "+((D.shop&&D.shop.name)||"متابعة السيارة")}
+function render(){if(!built)shell();connBar();head();hero();facts();faults();extra();photos();timeline();summary();foot();document.title=((D.vehicle&&D.vehicle.plate)||"")+" · "+((D.shop&&D.shop.name)||"متابعة السيارة")}
 render();
 var url=document.documentElement.getAttribute("data-poll");
-if(url){setInterval(function(){
- if(document.hidden)return;
- fetch(url,{cache:"no-store"}).then(function(r){return r.ok?r.json():null}).then(function(n){
-  if(!n||n.updated_at===D.updated_at)return;D=n;
+if(url){
+ var stopped=false,es=null,sseOpened=false,sseSupported=typeof EventSource==="function",tmr=null,reconnTmr=null;
+ var applySnap=function(n){
+  lastSyncMs=Date.now();connState="online";
+  if(!n||n.updated_at===D.updated_at){connBar();return}
+  D=n;
   if(document.startViewTransition&&!matchMedia("(prefers-reduced-motion:reduce)").matches)document.startViewTransition(render);else render();
- }).catch(function(){});
-},15000)}
+ };
+ var showExpired=function(){if(stopped)return;stopped=true;if(es){es.close();es=null}if(tmr)clearInterval(tmr);if(reconnTmr)clearTimeout(reconnTmr);$("#app").innerHTML='<section class="card hero" style="text-align:center"><h2>انتهت صلاحية رابط المتابعة</h2><p class="mut">انتهت مدة متابعة هذا الطلب أو تم إلغاء الرابط. تواصل مع الورشة للحصول على رابط جديد.</p></section>'};
+ var openSse=function(){
+  if(stopped||!sseSupported||es)return;
+  try{
+   es=new EventSource(url.replace(/\/data$/,"/stream"));
+   es.onopen=function(){sseOpened=true;connState="online";connBar();pull(true)};
+   es.addEventListener("update",function(ev){try{applySnap(JSON.parse(ev.data))}catch(ex){}});
+   es.addEventListener("expired",showExpired);
+   es.onerror=function(){
+    if(es){es.close();es=null}
+    if(!sseOpened&&connState==="online"&&navigator.onLine!==false){
+     fetch(url,{cache:"no-store"}).then(function(r){if(r.ok)sseSupported=false}).catch(function(){});
+    }
+    connState=navigator.onLine===false?"offline":"reconnecting";connBar();
+    if(!stopped&&!reconnTmr){reconnTmr=setTimeout(function(){reconnTmr=null;openSse()},5000)}
+   };
+  }catch(ex){sseSupported=false}
+ };
+ var pull=function(force){
+  if(stopped||(!force&&document.hidden))return;
+  if(navigator.onLine===false){connState="offline";connBar();return}
+  fetch(url,{cache:"no-store"}).then(function(r){
+   if(r.status===404||r.status===410){showExpired();return null}
+   if(!r.ok)throw new Error("http");
+   return r.json();
+  }).then(function(n){if(n!==null)applySnap(n)}).catch(function(){connState=navigator.onLine===false?"offline":"reconnecting";connBar()});
+ };
+ tmr=setInterval(function(){pull(false)},4000);
+ window.addEventListener("online",function(){connState="reconnecting";connBar();pull(true);openSse()});
+ window.addEventListener("offline",function(){connState="offline";connBar()});
+ document.addEventListener("visibilitychange",function(){if(!document.hidden){pull(true);openSse()}});
+ openSse();
+}
 })();
 `;
 
-const CSP = "default-src 'none'; img-src data: https:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'unsafe-inline'; connect-src 'self'; base-uri 'none'; form-action 'none'";
+function escapeAttr(value) {
+  return String(value ?? '').replace(/[&<>"']/g, (c) => (
+    { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]
+  ));
+}
+
+function makeNonce() {
+  const bytes = new Uint8Array(16);
+  if (globalThis.crypto?.getRandomValues) {
+    globalThis.crypto.getRandomValues(bytes);
+  } else {
+    for (let i = 0; i < bytes.length; i += 1) bytes[i] = Math.floor(Math.random() * 256);
+  }
+  return Array.from(bytes, (b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+function buildCsp(nonce) {
+  return `default-src 'none'; img-src data: https:; style-src 'unsafe-inline' https://fonts.googleapis.com; font-src https://fonts.gstatic.com; script-src 'nonce-${nonce}'; connect-src 'self'; base-uri 'none'; form-action 'none'`;
+}
 
 // pollUrl: لو موجود الصفحة بتسأل عليه كل 15 ثانية (الرابط العام). من غيره الصفحة ثابتة (المعاينة جوه البرنامج).
 function renderTrackingHtml(data, { pollUrl = '', decisionUrl = '' } = {}) {
   // JSON inside a non-executed script tag: only '<' needs escaping so no </script> can close it.
   const json = JSON.stringify(data).replace(/</g, '\\u003c');
+  const nonce = makeNonce();
   return `<!doctype html>
-<html lang="ar" dir="rtl"${pollUrl ? ` data-poll="${pollUrl.replace(/"/g, '&quot;')}"` : ''}${decisionUrl ? ` data-decision="${decisionUrl.replace(/"/g, '&quot;')}"` : ''}>
+<html lang="ar" dir="rtl"${pollUrl ? ` data-poll="${escapeAttr(pollUrl)}"` : ''}${decisionUrl ? ` data-decision="${escapeAttr(decisionUrl)}"` : ''}>
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="robots" content="noindex,nofollow">
 <meta name="referrer" content="no-referrer">
-<meta http-equiv="Content-Security-Policy" content="${CSP}">
+<meta http-equiv="Content-Security-Policy" content="${buildCsp(nonce)}">
 <meta name="theme-color" content="#FFF6EA">
 <title>متابعة السيارة</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
@@ -336,7 +448,7 @@ function renderTrackingHtml(data, { pollUrl = '', decisionUrl = '' } = {}) {
 <body>
 <main class="wrap" id="app"></main>
 <script type="application/json" id="d">${json}</script>
-<script>${JS}</script>
+<script nonce="${nonce}">${JS}</script>
 </body>
 </html>`;
 }

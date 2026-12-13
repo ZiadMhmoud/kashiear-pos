@@ -10,7 +10,7 @@ const product = {
 
 function renderDialog(overrides = {}) {
   const props = {
-    product, code: 'P7', emoji: '👕', attributes: [], categories: [], quantityLabel: 'قطعة', onClose: vi.fn(),
+    product, code: 'P7', emoji: '👕', attributes: [{ id: 1, attribute_key: 'size' }, { id: 2, attribute_key: 'color' }], categories: [], quantityLabel: 'قطعة', onClose: vi.fn(),
     access: { canEdit: true, canCreate: true, canDelete: true, canAdjustStock: true },
     onEditProduct: vi.fn(), onAddVariant: vi.fn(), onAddVariantsBulk: vi.fn().mockResolvedValue({ created: 5, skipped: 1 }),
     onEditVariant: vi.fn(), onDeleteVariant: vi.fn(), onPrintBarcode: vi.fn(), onPrintPriceTag: vi.fn(), onOpenUnits: vi.fn(),
@@ -19,6 +19,16 @@ function renderDialog(overrides = {}) {
   render(<ProductDetailsDialog {...props} />);
   return props;
 }
+
+describe('restaurant: no clothing or label inputs', () => {
+  it('shows no sizes/colors bulk button and no label controls when the sector has none', () => {
+    renderDialog({ attributes: [], showLabels: false });
+    expect(screen.queryByRole('button', { name: /مقاسات وألوان دفعة واحدة/ })).toBeNull();
+    expect(screen.queryByLabelText(/عدد الملصقات/)).toBeNull();
+    expect(screen.queryByRole('button', { name: 'طباعة باركود' })).toBeNull();
+    expect(screen.queryByRole('button', { name: 'طباعة بطاقة سعر' })).toBeNull();
+  });
+});
 
 describe('clothing: sizes and colors in one go, labels per piece', () => {
   it('sends every size and color with the price and stock, and tells how many were made', async () => {

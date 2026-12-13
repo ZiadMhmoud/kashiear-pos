@@ -1,3 +1,4 @@
+const crypto = require('node:crypto');
 const { db } = require('../database/db');
 const { transactionOf } = require('../database/transaction');
 const media = require('../services/mediaFiles');
@@ -23,11 +24,19 @@ function insertVehicle(v) {
   `).run(v).lastInsertRowid;
 }
 
-function updateVehicle(id, v) {
-  db.prepare(`
+function updateVehicle(id, v, expectedVersion = null) {
+  if (expectedVersion !== null && expectedVersion !== undefined) {
+    return db.prepare(`
+      UPDATE vehicles SET customer_id=@customer_id, plate=@plate, plate_city=@plate_city, plate_kind=@plate_kind, make=@make, model=@model, year=@year,
+        vin=@vin, color=@color, notes=@notes, version = version + 1
+      WHERE id=@id AND version=@expectedVersion
+    `).run({ ...v, id, expectedVersion }).changes;
+  }
+  return db.prepare(`
     UPDATE vehicles SET customer_id=@customer_id, plate=@plate, plate_city=@plate_city, plate_kind=@plate_kind, make=@make, model=@model, year=@year,
-      vin=@vin, color=@color, notes=@notes WHERE id=@id
-  `).run({ ...v, id });
+      vin=@vin, color=@color, notes=@notes, version = version + 1
+    WHERE id=@id
+  `).run({ ...v, id }).changes;
 }
 
 // MAX: an odometer reading can only go forward.
@@ -80,7 +89,7 @@ function getIntake(orderId) {
 
 // The work orders screen: every open order, plus orders closed (delivered / cancelled) since a date.
 const listBoardOrders = (since) => db.prepare(`
-  SELECT o.id, o.order_number, o.status, o.opened_at, o.closed_at, o.mechanic, o.complaint, o.odometer_in, o.sale_id, o.vehicle_id,
+  SELECT o.id, o.order_number, o.status, o.version, o.opened_at, o.closed_at, o.mechanic, o.complaint, o.odometer_in, o.sale_id, o.vehicle_id,
     v.plate, v.plate_city, v.plate_kind, v.make, v.model, v.year, c.name AS customer_name, c.phone AS customer_phone,
     (SELECT COUNT(*) FROM work_order_lines l WHERE l.work_order_id = o.id) AS lines_count,
     EXISTS (SELECT 1 FROM parts_orders po WHERE po.work_order_id = o.id AND po.status = 'sent') AS waiting_parts,
@@ -115,28 +124,101 @@ function listOrders({ status, vehicleId } = {}, limit = 200) {
   `).all({ status: status || null, vehicleId: vehicleId || null, limit });
 }
 
-function insertOrder(o) {
-  const info = db.prepare(`
-    INSERT INTO work_orders (order_number, vehicle_id, customer_id, odometer_in, complaint, mechanic, warranty_days)
-    VALUES ('PENDING', @vehicle_id, @customer_id, @odometer_in, @complaint, @mechanic, @warranty_days)
-  `).run(o);
-  const id = Number(info.lastInsertRowid);
-  // Numbered from the row id: unique by construction, no race between two tills.
-  db.prepare('UPDATE work_orders SET order_number = ? WHERE id = ?').run(`WO-${String(id).padStart(6, '0')}`, id);
-  insertEvent(id, 'status', 'received');
-  return id;
+function insertOrder(o, actor = null) {
+  return transactionOf(db).wrap(() => {
+    const info = db.prepare(`
+      INSERT INTO work_orders (order_number, vehicle_id, customer_id, odometer_in, complaint, mechanic, warranty_days, expected_delivery_at)
+      VALUES ('PENDING', @vehicle_id, @customer_id, @odometer_in, @complaint, @mechanic, @warranty_days, @expected_delivery_at)
+    `).run({ expected_delivery_at: null, ...o });
+    const id = Number(info.lastInsertRowid);
+    // Numbered from the row id: unique by construction, no race between two tills.
+    db.prepare('UPDATE work_orders SET order_number = ? WHERE id = ?').run(`WO-${String(id).padStart(6, '0')}`, id);
+    insertEvent(id, 'status', 'received');
+    insertStatusHistory({
+      workOrderId: id,
+      fromStatus: null,
+      toStatus: 'received',
+      changedBy: actor?.id ?? null,
+      changedByName: actor?.name ?? null,
+      source: actor?.source || 'staff',
+    });
+    return id;
+  })();
 }
 
-const updateOrderFields = (id, f) => db.prepare(`
-  UPDATE work_orders SET diagnosis = COALESCE(@diagnosis, diagnosis), mechanic = COALESCE(@mechanic, mechanic),
-    complaint = COALESCE(@complaint, complaint), warranty_days = COALESCE(@warranty_days, warranty_days)
-  WHERE id = @id`).run({ diagnosis: null, mechanic: null, complaint: null, warranty_days: null, ...f, id });
-
-const setStatus = (id, status, closed) => {
-  const info = db.prepare(`UPDATE work_orders SET status = ?, closed_at = ${closed ? 'CURRENT_TIMESTAMP' : 'NULL'} WHERE id = ?`).run(status, id);
-  insertEvent(id, 'status', status);
-  return info;
+const updateOrderFields = (id, f, expectedVersion = null) => {
+  const payload = {
+    hasDiagnosis: 0, diagnosis: null,
+    hasMechanic: 0, mechanic: null,
+    hasComplaint: 0, complaint: null,
+    warranty_days: null,
+    hasExpectedDelivery: 0, expected_delivery_at: null,
+    ...f,
+    id,
+  };
+  if (expectedVersion !== null && expectedVersion !== undefined) {
+    return db.prepare(`
+      UPDATE work_orders SET
+        diagnosis = CASE WHEN @hasDiagnosis = 1 THEN @diagnosis ELSE diagnosis END,
+        mechanic = CASE WHEN @hasMechanic = 1 THEN @mechanic ELSE mechanic END,
+        complaint = CASE WHEN @hasComplaint = 1 THEN @complaint ELSE complaint END,
+        warranty_days = COALESCE(@warranty_days, warranty_days),
+        expected_delivery_at = CASE WHEN @hasExpectedDelivery = 1 THEN @expected_delivery_at ELSE expected_delivery_at END,
+        version = version + 1
+      WHERE id = @id AND version = @expectedVersion`).run({ ...payload, expectedVersion }).changes;
+  }
+  return db.prepare(`
+    UPDATE work_orders SET
+      diagnosis = CASE WHEN @hasDiagnosis = 1 THEN @diagnosis ELSE diagnosis END,
+      mechanic = CASE WHEN @hasMechanic = 1 THEN @mechanic ELSE mechanic END,
+      complaint = CASE WHEN @hasComplaint = 1 THEN @complaint ELSE complaint END,
+      warranty_days = COALESCE(@warranty_days, warranty_days),
+      expected_delivery_at = CASE WHEN @hasExpectedDelivery = 1 THEN @expected_delivery_at ELSE expected_delivery_at END,
+      version = version + 1
+    WHERE id = @id`).run(payload).changes;
 };
+
+function insertStatusHistory({ workOrderId, fromStatus = null, toStatus, changedBy = null, changedByName = null, source = 'staff' }) {
+  return db.prepare(
+    'INSERT INTO work_order_status_history (work_order_id, from_status, to_status, changed_by, changed_by_name, source) VALUES (?, ?, ?, ?, ?, ?)'
+  ).run(workOrderId, fromStatus, toStatus, changedBy, changedByName, source);
+}
+
+const listStatusHistory = (workOrderId) => db.prepare(
+  'SELECT id, work_order_id, from_status, to_status, changed_by, changed_by_name, source, created_at FROM work_order_status_history WHERE work_order_id = ? ORDER BY id'
+).all(workOrderId);
+
+const getIdempotencyRecord = (key) => db.prepare(
+  'SELECT idempotency_key, action, resource_id, result_json FROM work_order_idempotency WHERE idempotency_key = ? LIMIT 1'
+).get(key) || null;
+
+const saveIdempotencyRecord = (key, action, resourceId, resultJson) => db.prepare(
+  'INSERT INTO work_order_idempotency (idempotency_key, action, resource_id, result_json) VALUES (?, ?, ?, ?)'
+).run(key, action, resourceId ?? null, resultJson);
+
+// Atomic status transition: updates work_orders (with optional version lock), inserts status history, and logs timeline event in ONE transaction.
+const setStatus = (id, status, closed, meta = {}) => transactionOf(db).wrap(() => {
+  const current = db.prepare('SELECT status, version FROM work_orders WHERE id = ?').get(id);
+  if (!current) return { changes: 0 };
+  if (meta.expectedVersion !== null && meta.expectedVersion !== undefined && Number(current.version) !== Number(meta.expectedVersion)) {
+    const err = new Error('تم تعديل أمر الشغل من مستخدم آخر، حدّث الصفحة وحاول مرة أخرى');
+    err.code = 'VERSION_CONFLICT';
+    throw err;
+  }
+  const sql = `UPDATE work_orders SET status = ?, closed_at = ${closed ? 'CURRENT_TIMESTAMP' : 'NULL'}, version = version + 1 WHERE id = ? AND status = ?`;
+  const info = db.prepare(sql).run(status, id, current.status);
+  if (info.changes !== 1) return info;
+  insertEvent(id, 'status', status);
+  insertStatusHistory({
+    workOrderId: id,
+    fromStatus: current.status,
+    toStatus: status,
+    changedBy: meta.changedBy ?? null,
+    changedByName: meta.changedByName ?? null,
+    source: meta.source || 'staff',
+  });
+  return info;
+})();
 
 // ---- customer tracking: history the customer sees, photos, link token
 function insertEvent(orderId, kind, status, note = null) {
@@ -153,11 +235,47 @@ function deletePhoto(id) {
   return changes;
 }
 const setLineDone = (lineId, done) => db.prepare('UPDATE work_order_lines SET done = ? WHERE id = ?').run(done ? 1 : 0, lineId).changes;
-const setTrackingToken = (id, token) => db.prepare('UPDATE work_orders SET tracking_token = ? WHERE id = ? AND tracking_token IS NULL').run(token, id).changes;
-const clearTrackingToken = (id) => db.prepare('UPDATE work_orders SET tracking_token = NULL, tracking_hash = NULL WHERE id = ?').run(id).changes;
+const hashToken = (token) => crypto.createHash('sha256').update(String(token || '')).digest('hex');
+const setTrackingToken = (id, tokenHash, tokenEnc = null, expiresAt = null) => db.prepare(
+  'UPDATE work_orders SET tracking_token = NULL, tracking_token_hash = ?, tracking_token_enc = ?, tracking_expires_at = ? WHERE id = ? AND tracking_token_hash IS NULL AND tracking_token IS NULL'
+).run(tokenHash, tokenEnc, expiresAt, id).changes;
+const replaceTrackingToken = (id, tokenHash, tokenEnc = null, expiresAt = null) => db.prepare(
+  'UPDATE work_orders SET tracking_token = NULL, tracking_token_hash = ?, tracking_token_enc = ?, tracking_expires_at = ? WHERE id = ?'
+).run(tokenHash, tokenEnc, expiresAt, id).changes;
+const setTrackingExpiry = (id, expiresAt) => db.prepare(
+  'UPDATE work_orders SET tracking_expires_at = ? WHERE id = ? AND (tracking_token_hash IS NOT NULL OR tracking_token IS NOT NULL)'
+).run(expiresAt, id).changes;
+const clearTrackingToken = (id) => db.prepare(
+  'UPDATE work_orders SET tracking_token = NULL, tracking_token_hash = NULL, tracking_token_enc = NULL, tracking_expires_at = NULL, tracking_hash = NULL WHERE id = ?'
+).run(id).changes;
 const setTrackingHash = (id, hash) => db.prepare('UPDATE work_orders SET tracking_hash = ? WHERE id = ?').run(hash, id);
-// Orders that have a link and are still open, or closed in the last 30 days (the customer may reopen the page after pickup).
-const listTrackedOrders = () => db.prepare(`SELECT id, tracking_hash FROM work_orders WHERE tracking_token IS NOT NULL AND (closed_at IS NULL OR closed_at >= datetime('now', '-30 days'))`).all();
+const getTrackingLookupByToken = (token) => {
+  const tokenHash = hashToken(token);
+  return db.prepare(
+    'SELECT id, tracking_token_hash, tracking_expires_at, closed_at FROM work_orders WHERE tracking_token_hash = ? OR tracking_token = ? LIMIT 1'
+  ).get(tokenHash, token) || null;
+};
+const isTrackingRowExpired = (row, nowMs = Date.now()) => {
+  if (!row) return true;
+  if (row.tracking_expires_at) {
+    const expMs = Date.parse(String(row.tracking_expires_at));
+    if (Number.isFinite(expMs) && expMs <= nowMs) return true;
+  }
+  if (row.closed_at) {
+    const closedMs = Date.parse(`${String(row.closed_at).replace(' ', 'T')}Z`);
+    if (Number.isFinite(closedMs) && closedMs + (30 * 86_400_000) <= nowMs) return true;
+  }
+  return false;
+};
+const getOrderIdByTrackingToken = (token) => {
+  const row = getTrackingLookupByToken(token);
+  if (!row || isTrackingRowExpired(row)) return null;
+  return row.id;
+};
+// Orders that currently carry a tracking link (including recently expired ones so sync can remove them from remote servers).
+const listTrackedOrders = () => db.prepare(
+  'SELECT id, tracking_hash, tracking_expires_at, status, closed_at FROM work_orders WHERE tracking_token_hash IS NOT NULL OR tracking_token IS NOT NULL'
+).all();
 const getVehicleDueReminder = (vehicleId) => db.prepare('SELECT kind, due_date, due_odometer FROM service_reminders WHERE vehicle_id = ? AND done_at IS NULL ORDER BY due_date IS NULL, due_date LIMIT 1').get(vehicleId) || null;
 
 // changes === 1 is the "billed once" guard, same as workflow_tickets.
@@ -295,8 +413,8 @@ const reminderMonthCounts = (monthStart) => db.prepare(`
 module.exports = {
   listBoardOrders, insertIntake, getIntake, insertReading, getReadings, markReminderSent, listVehicles, getReminder, setVehicleActive, openOrderCount, vehicleCounts,
   getVehicle, getVehicleByPlate, searchVehicles, insertVehicle, updateVehicle, raiseOdometer, customerExists,
-  getOrder, listOrders, insertOrder, updateOrderFields, setStatus, markBilled,
-  insertEvent, listEvents, insertPhoto, listPhotos, countPhotos, deletePhoto, setLineDone, setTrackingToken, clearTrackingToken, setTrackingHash, listTrackedOrders, getVehicleDueReminder,
+  getOrder, listOrders, insertOrder, updateOrderFields, setStatus, insertStatusHistory, listStatusHistory, getIdempotencyRecord, saveIdempotencyRecord, markBilled,
+  insertEvent, listEvents, insertPhoto, listPhotos, countPhotos, deletePhoto, setLineDone, hashToken, setTrackingToken, replaceTrackingToken, setTrackingExpiry, clearTrackingToken, setTrackingHash, getTrackingLookupByToken, isTrackingRowExpired, getOrderIdByTrackingToken, listTrackedOrders, getVehicleDueReminder,
   getLines, getLine, insertLine, deleteLine, setLineQuantity, setLinePrice, getActiveWarranties,
   getCustomer, listVehiclesOfCustomer, listOrderIdsOfCustomer, getSaleBrief, laborVariantId, lastSupply, setVariantCost, setOpenLinesCost, getPartsOrder, getPartsOrderItems, insertPartsOrder, setPartsOrderStatus, unlinkPartsOrder, getVariantForLine,
   insertReminder, completeReminder, getReminders, getDueReminders,

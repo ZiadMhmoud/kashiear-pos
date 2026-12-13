@@ -1,0 +1,24 @@
+/* Delivery apps inbox */
+.dlv { display: grid; gap: 16px; padding: 24px; max-inline-size: 980px; margin-inline: auto; }
+.dlv-head { display: flex; flex-wrap: wrap; align-items: center; gap: 12px 20px; }
+.dlv-head > div:first-child { flex: 1 1 200px; } .dlv-head h1 { margin: 0; font-size: 1.5rem; } .dlv-head p { margin: 2px 0 0; color: #8C7A69; font-weight: 600; }
+.dlv-btn { min-block-size: 38px; padding: 0 14px; border: 1px solid #F0DCCB; border-radius: 12px; background: #fff; color: #2A1D14; font: inherit; font-weight: 700; cursor: pointer; }
+.dlv-btn:disabled { opacity: 0.5; cursor: default; }
+.dlv-btn.is-primary { border: 0; color: #fff; background: linear-gradient(135deg, #FB923C, #F97316); }
+.dlv-btn.is-danger { color: #B3261E; }
+.dlv-error { margin: 0; padding: 10px 14px; border-radius: 12px; background: #FDECEA; color: #B3261E; font-weight: 700; }
+.dlv-inbox { margin: 0; padding: 10px 14px; border-radius: 12px; background: #FFF6EA; color: #5A3E26; word-break: break-all; }
+.dlv-tabs { display: flex; gap: 8px; }
+.dlv-tab { min-block-size: 38px; padding: 0 16px; border: 1px solid #F0DCCB; border-radius: 99px; background: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+.dlv-tab.is-on { background: #F97316; border-color: #F97316; color: #fff; }
+.dlv-count { margin-inline-start: 6px; padding: 0 8px; border-radius: 99px; background: #fff; color: #C2410C; font-size: 0.78rem; }
+.dlv-empty { padding: 40px 0; text-align: center; color: #8C7A69; }
+.dlv-list { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+.dlv-card { display: grid; gap: 8px; padding: 14px 16px; border: 1px solid #F3E4D6; border-radius: 16px; background: rgba(255, 255, 255, 0.9); }
+.dlv-top { display: flex; justify-content: space-between; gap: 12px; }
+.dlv-total { font-weight: 800; font-variant-numeric: tabular-nums; }
+.dlv-meta, .dlv-notes { color: #8C7A69; font-size: 0.88rem; }
+.dlv-meta em { color: #B3261E; font-style: normal; font-weight: 700; }
+.dlv-items { margin: 0; padding: 0; list-style: none; display: grid; gap: 2px; }
+.dlv-items .is-unmatched { color: #B3261E; font-weight: 700; }
+.dlv-actions { display: flex; gap: 8px; }

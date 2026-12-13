@@ -31,6 +31,7 @@ const make = (paths) => function PosIcon(props) {
 /* ---------- Interface icons ---------- */
 export const SearchIcon = make(<><circle cx="11" cy="11" r="7" /><path d="m20 20-3.5-3.5" /></>);
 export const BarcodeIcon = make(<><path d="M3 7V5a2 2 0 0 1 2-2h2M17 3h2a2 2 0 0 1 2 2v2M21 17v2a2 2 0 0 1-2 2h-2M7 21H5a2 2 0 0 1-2-2v-2" /><path d="M7 8v8M10 8v8M13 8v8M16 8v8" /></>);
+export const CameraIcon = make(<><path d="M14.5 4h-5L7 7H4a2 2 0 0 0-2 2v9a2 2 0 0 0 2 2h16a2 2 0 0 0 2-2V9a2 2 0 0 0-2-2h-3l-2.5-3z" /><circle cx="12" cy="13" r="3" /></>);
 export const DrawerIcon = make(<><rect x="3" y="11" width="18" height="9" rx="2" /><path d="M6 11V6a1 1 0 0 1 1-1h10a1 1 0 0 1 1 1v5" /><path d="M10 15.5h4" /></>);
 export const MonitorIcon = make(<><rect x="3" y="4" width="18" height="12" rx="2" /><path d="M8 20h8M12 16v4" /></>);
 export const TrashIcon = make(<><path d="M4 7h16M10 11v6M14 11v6" /><path d="M6 7l1 12a2 2 0 0 0 2 2h6a2 2 0 0 0 2-2l1-12M9 7V4h6v3" /></>);
@@ -132,7 +133,7 @@ const PhoneIcon = make(<><rect x="6" y="2" width="12" height="20" rx="2" /><path
 const HeadphonesIcon = make(<><path d="M4 15v-3a8 8 0 0 1 16 0v3" /><rect x="3" y="14" width="4" height="7" rx="1" /><rect x="17" y="14" width="4" height="7" rx="1" /></>);
 const PlugIcon = make(<><path d="M9 2v5M15 2v5M6 7h12v4a6 6 0 0 1-12 0zM12 17v5" /></>);
 const LaptopIcon = make(<><rect x="4" y="5" width="16" height="11" rx="1" /><path d="M2 19h20" /></>);
-const WrenchIcon = make(<path d="M14 6a4 4 0 0 0 5 5l-9 9a2 2 0 0 1-3-3l9-9a4 4 0 0 0-2-2z" />);
+export const WrenchIcon = make(<path d="M14 6a4 4 0 0 0 5 5l-9 9a2 2 0 0 1-3-3l9-9a4 4 0 0 0-2-2z" />);
 const BatteryIcon = make(<><rect x="2" y="7" width="17" height="10" rx="2" /><path d="M22 11v2M6 10v4M10 10v4" /></>);
 const DropIcon = make(<path d="M12 3c4 5 6 8 6 11a6 6 0 0 1-12 0c0-3 2-6 6-11z" />);
 const PillIcon = make(<><rect x="3" y="8" width="18" height="8" rx="4" transform="rotate(-35 12 12)" /><path d="M9.5 8.5l5 7" /></>);

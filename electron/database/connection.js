@@ -1,6 +1,15 @@
-const Database = require('better-sqlite3');
+const Database = require('better-sqlite3-multiple-ciphers');
 const path = require('node:path');
 const fs = require('node:fs');
+const {
+  getDbKeyHex,
+  hasDbKey,
+  isPlaintextSqliteFile,
+  applyCipherKey,
+  encryptPlaintextFileInPlace,
+  encryptExistingBackupsInDir,
+} = require('../security/dbKey');
+const { recordSecurityEvent } = require('../security/securityAudit');
 
 let app;
 try {
@@ -41,20 +50,69 @@ if (userDataDir !== ':memory:' && !fs.existsSync(userDataDir)) {
   try { fs.mkdirSync(userDataDir, { recursive: true }); } catch {}
 }
 // Only the account running the app may read the database folder (skipped for tests, which use a shared temp folder).
-if (process.env.NODE_ENV !== 'test') require('../security/dataLock').lockToOwner(userDataDir);
+const dataLock = process.env.NODE_ENV !== 'test' ? require('../security/dataLock') : null;
+if (dataLock) dataLock.lockToOwner(userDataDir);
 const dbPath = userDataDir === ':memory:' ? ':memory:' : path.join(userDataDir, 'shop.db');
-const DATABASE_SCHEMA_VERSION = 47;
+// Highest file in migrations/versions, or the 49 baseline when there are none.
+const DATABASE_SCHEMA_VERSION = require('./migrations/versioned').latestSchemaVersion();
 const SALES_SCHEMA_VERSION = 6;
 
 const DATABASE_LOCK_TIMEOUT_MS = 30000;
+
+let dbKeyHex = null;
+if (dbPath !== ':memory:') {
+  const allowEnvKey = !app?.isPackaged && Boolean(process.env.FOX_DB_KEY);
+  if (fs.existsSync(dbPath) && !isPlaintextSqliteFile(dbPath) && !hasDbKey(userDataDir) && !allowEnvKey) {
+    recordSecurityEvent({
+      event: 'db_key_missing',
+      title: 'ملف مفتاح التشفير (.db.key) مفقود أثناء وجود قاعدة بيانات مشفرة',
+      severity: 'critical',
+      userDataDir,
+    });
+    throw new Error('قاعدة البيانات مشفرة لكن ملف مفتاح التشفير (.db.key) غير موجود في مجلد البيانات.');
+  }
+  dbKeyHex = getDbKeyHex(userDataDir);
+  if (isPlaintextSqliteFile(dbPath)) {
+    encryptPlaintextFileInPlace(dbPath, dbKeyHex);
+  }
+  if (process.env.NODE_ENV !== 'test') {
+    encryptExistingBackupsInDir(userDataDir, dbKeyHex);
+    if (dataLock && !dataLock.lockSensitiveFiles(userDataDir)) {
+      console.warn('تعذر تأمين كل ملفات ومجلدات البيانات الحساسة بصلاحيات المستخدم الحالي.');
+    }
+  }
+}
 
 const db = new Database(dbPath, {
   timeout: DATABASE_LOCK_TIMEOUT_MS,
 });
 
-function configureDatabaseConnection(database = db) {
+function configureDatabaseConnection(database = db, keyHex = dbKeyHex) {
   if (!database || typeof database.pragma !== 'function') {
     return database;
+  }
+
+  if (keyHex && database.name && database.name !== ':memory:') {
+    applyCipherKey(database, keyHex);
+    try {
+      database.prepare('SELECT count(*) AS c FROM sqlite_master').get();
+      recordSecurityEvent({
+        event: 'db_opened_encrypted',
+        title: 'تم فتح قاعدة البيانات المشفرة بنجاح',
+        severity: 'info',
+        userDataDir: path.dirname(database.name),
+        queueForDb: false,
+      });
+    } catch (err) {
+      recordSecurityEvent({
+        event: 'db_decryption_failed',
+        title: 'فشل فك تشفير قاعدة البيانات (مفتاح غير مطابق أو تلف في الملف)',
+        severity: 'critical',
+        details: { error: err.message },
+        userDataDir: path.dirname(database.name),
+      });
+      throw new Error(`تعذر فتح قاعدة البيانات المشفرة: ${err.message}`);
+    }
   }
 
   try {

@@ -33,7 +33,7 @@ jest.mock('../../electron/services/audit.service', () => ({ logAction: jest.fn()
 const usersRepo = require('../../electron/repositories/users.repository');
 const authService = require('../../electron/services/auth.service');
 
-const hash = bcrypt.hashSync('secret123', 4);
+const hash = bcrypt.hashSync('secret123', 12);
 
 describe('Security: job roles with team.manage cannot take over the main admin', () => {
   beforeEach(() => {

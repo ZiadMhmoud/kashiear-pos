@@ -45,6 +45,20 @@ describe('ConnectionBadge', () => {
     await waitFor(() => expect(screen.getByRole('status')).toHaveClass('is-online'));
   });
 
+  test('the main process answer wins over the browser flag (network card + server)', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(true);
+    getConnectionState.mockResolvedValue({ adapter: false, reachable: null, online: false });
+    await mount();
+    await waitFor(() => expect(screen.getByRole('status')).toHaveClass('is-offline'));
+  });
+
+  test('stays online while the browser flag says offline, when the main process says online', async () => {
+    vi.spyOn(navigator, 'onLine', 'get').mockReturnValue(false);
+    getConnectionState.mockResolvedValue({ adapter: true, reachable: true, online: true });
+    await mount();
+    await waitFor(() => expect(screen.getByRole('status')).toHaveClass('is-online'));
+  });
+
   test('an unknown server state falls back to the browser answer', async () => {
     getConnectionState.mockRejectedValue(new Error('no bridge'));
     await mount();

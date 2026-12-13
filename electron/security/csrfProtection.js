@@ -4,8 +4,8 @@
  */
 
 const crypto = require('node:crypto');
-const { getAllowedOrigins } = require('./corsPolicy');
-const { isProduction } = require('./securityHeaders');
+const { getAllowedOrigins, normalizeOrigin } = require('./corsPolicy');
+const { setSecureCookie } = require('./cookiePolicy');
 
 // Secret initialization: Uses CSRF_SECRET or JWT_SECRET if available, or a strong ephemeral secret
 let csrfSecret = process.env.CSRF_SECRET || process.env.JWT_SECRET;
@@ -99,14 +99,15 @@ function verifyCsrfToken(token, expectedBinding = null, { maxAgeMs = TOKEN_MAX_A
  */
 function isOriginTrusted(origin, req = null) {
   if (!origin) return false;
-  const normalizedOrigin = String(origin).trim().toLowerCase();
+  const normalizedOrigin = normalizeOrigin(origin);
+  if (!normalizedOrigin || normalizedOrigin === '*' || normalizedOrigin === 'null') return false;
 
   const allowed = getAllowedOrigins();
   if (allowed.has(normalizedOrigin)) return true;
 
   // Check same-origin against Host header
   if (req?.headers?.host) {
-    const host = req.headers.host.toLowerCase();
+    const host = String(req.headers.host).trim().toLowerCase();
     if (normalizedOrigin === `http://${host}` || normalizedOrigin === `https://${host}`) {
       return true;
     }
@@ -122,8 +123,12 @@ function isOriginTrusted(origin, req = null) {
  * @returns {boolean|null} true = trusted, false = untrusted, null = no origin headers present
  */
 function validateRequestOrigin(req) {
+  const secFetchSite = String(req.headers?.['sec-fetch-site'] || '').trim().toLowerCase();
   const origin = req.headers?.origin;
   if (origin) {
+    if (normalizeOrigin(origin) === 'null') {
+      return false;
+    }
     return isOriginTrusted(origin, req);
   }
 
@@ -137,7 +142,6 @@ function validateRequestOrigin(req) {
     }
   }
 
-  const secFetchSite = req.headers?.['sec-fetch-site'];
   if (secFetchSite === 'cross-site') {
     return false;
   }
@@ -203,7 +207,7 @@ function verifyCsrfRequest(req, options = {}) {
   // Standard HTML forms (<form>) and cross-origin image/script tags cannot send
   // custom headers such as 'Authorization: Bearer ...' or 'X-Requested-With'.
   // Any attempt to set custom headers in a browser triggers a CORS preflight.
-  const hasBearerAuth = Boolean(req.headers?.authorization?.startsWith('Bearer '));
+  const hasBearerAuth = /^Bearer\s+\S+/.test(String(req.headers?.authorization || ''));
   const hasCustomHeader = Boolean(req.headers?.['x-requested-with']);
 
   if (!options.strict && (hasBearerAuth || hasCustomHeader)) {
@@ -259,15 +263,11 @@ function csrfTokenHandler(req, res) {
   const token = generateCsrfToken(binding);
 
   res.setHeader('X-CSRF-Token', token);
-
-  const cookieValue = `XSRF-TOKEN=${encodeURIComponent(token)}; Path=/; SameSite=Lax${isProduction() ? '; Secure' : ''}`;
-  const existingCookies = res.getHeader('Set-Cookie');
-  if (existingCookies) {
-    const list = Array.isArray(existingCookies) ? existingCookies : [existingCookies];
-    res.setHeader('Set-Cookie', [...list, cookieValue]);
-  } else {
-    res.setHeader('Set-Cookie', cookieValue);
-  }
+  setSecureCookie(res, req, 'XSRF-TOKEN', token, {
+    httpOnly: false,
+    sameSite: 'Strict',
+    maxAge: Math.floor(TOKEN_MAX_AGE_MS / 1000),
+  });
 
   if (typeof res.json === 'function') {
     return res.json({ csrfToken: token });

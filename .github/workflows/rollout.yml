@@ -1,13 +1,13 @@
 name: Rollout
 
-# Changes how many installs receive the newest published release.
-# 0 pauses it (kill switch: nobody who has not updated yet gets it), 10/50 widen it, 100 releases it to everyone.
+# Changes how many installs receive the newest published release on every supported platform.
+# 0 pauses it, 10/50 stage it, and 100 releases it to everyone.
 # Installs that already downloaded the update keep it; ship a fixed, higher version to replace a bad one.
 on:
   workflow_dispatch:
     inputs:
       percent:
-        description: 'Share of installs that get the update (0-100)'
+        description: 'Share of installs that get the update on each platform (0-100)'
         required: true
         default: '100'
 
@@ -22,17 +22,23 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 24
-      - name: Set the rollout share on the latest release
+      - name: Set the rollout share on every platform manifest
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           PERCENT: ${{ inputs.percent }}
         run: |
           release=$(gh api "repos/ZIADMMX/fox-releases/releases/latest")
           release_id=$(echo "$release" | jq -r .id)
-          asset_id=$(echo "$release" | jq -r '.assets[] | select(.name=="latest.yml") | .id')
-          gh api -H "Accept: application/octet-stream" "repos/ZIADMMX/fox-releases/releases/assets/$asset_id" > latest.yml
-          node scripts/set-rollout.js latest.yml "$PERCENT"
-          gh api --method DELETE "repos/ZIADMMX/fox-releases/releases/assets/$asset_id"
-          gh api --method POST "https://uploads.github.com/repos/ZIADMMX/fox-releases/releases/$release_id/assets?name=latest.yml" \
-            -H "Content-Type: application/x-yaml" --input latest.yml
-          cat latest.yml
+          for asset_name in latest.yml latest-mac.yml latest-linux.yml; do
+            asset_id=$(echo "$release" | jq -r --arg name "$asset_name" '.assets[] | select(.name==$name) | .id' | head -n1)
+            if [ -z "$asset_id" ]; then
+              echo "::error::Missing updater manifest $asset_name."
+              exit 1
+            fi
+            gh api -H "Accept: application/octet-stream" "repos/ZIADMMX/fox-releases/releases/assets/$asset_id" > "$asset_name"
+            node scripts/set-rollout.js "$asset_name" "$PERCENT"
+            gh api --method DELETE "repos/ZIADMMX/fox-releases/releases/assets/$asset_id"
+            gh api --method POST "https://uploads.github.com/repos/ZIADMMX/fox-releases/releases/$release_id/assets?name=$asset_name" \
+              -H "Content-Type: application/x-yaml" --input "$asset_name"
+            printf '%s: rollout %s%%\n' "$asset_name" "$PERCENT"
+          done

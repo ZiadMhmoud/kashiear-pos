@@ -16,7 +16,7 @@ function requireOnboardingMutationAllowed() {
     return;
   }
 
-  if (!authService.isSetupRequired()) {
+  if (!authService.isInitialAdminSetupOpen()) {
     throw new Error('غير مصرح لك: سجّل الدخول كمدير لتعديل إعداد النظام');
   }
 }

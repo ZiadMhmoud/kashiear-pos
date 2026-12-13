@@ -207,6 +207,21 @@ describe('Enterprise Framework Service Unit Tests', () => {
     }
   });
 
+  test('rows left by the removed electronics sector stay hidden in every sector', () => {
+    const legacy = [['device_type', 'نوع الجهاز'], ['imei_serial', 'رقم IMEI / الرقم التسلسلي'], ['warranty_status', 'حالة الضمان']];
+    const ids = legacy.map(([attribute_key, attribute_name]) => createAttributeDefinition({ attribute_name, attribute_key, data_type: 'text' }));
+    try {
+      for (const profile of ['cafe_restaurant', 'retail', 'grocery']) {
+        setActiveBusinessProfile(profile);
+        const keys = getAttributeDefinitions().map((attribute) => attribute.attribute_key);
+        for (const [key] of legacy) expect(keys).not.toContain(key);
+      }
+    } finally {
+      for (const id of ids) db.prepare('DELETE FROM product_attribute_definitions WHERE id = ?').run(id);
+      setActiveBusinessProfile('retail');
+    }
+  });
+
   test('switching profiles preserves values for attributes hidden by the active profile', () => {
     let productId;
     let variantId;
@@ -319,6 +334,38 @@ describe('Enterprise Framework Service Unit Tests', () => {
       getByIdSpy.mockRestore();
       db.prepare('DELETE FROM system_roles WHERE role_key = ?').run(testRoleKey);
       db.prepare('DELETE FROM role_permissions WHERE role_key = ?').run(testRoleKey);
+    }
+  });
+
+  test('server permission catalog matches active sector and rejects cross-sector role permissions', () => {
+    const { getPermissionCatalog, setRolePermissions } = require('../../electron/services/enterprise.service');
+    const requireAuthSpy = jest.spyOn(require('../../electron/services/auth.service'), 'requireAuth')
+      .mockReturnValue({ id: 1 });
+    const getByIdSpy = jest.spyOn(require('../../electron/repositories/users.repository'), 'getById')
+      .mockReturnValue({ id: 1, role: 'admin', system_role_key: null });
+
+    try {
+      setActiveBusinessProfile('grocery');
+      const groceryCatalog = getPermissionCatalog();
+      expect(groceryCatalog.sectorKey).toBe('grocery');
+      expect(groceryCatalog.allPermissions).toContain('pos.refund');
+      expect(groceryCatalog.allPermissions).not.toContain('subscriptions.freeze');
+      expect(groceryCatalog.dangerWarnings['inventory.adjust']).toContain('خطيرة');
+      expect(() => setRolePermissions('cashier', ['subscriptions.freeze']))
+        .toThrow('تحتوي قائمة الصلاحيات على صلاحية غير متوافقة مع القطاع الحالي');
+
+      setActiveBusinessProfile('subscriptions_gym');
+      const gymCatalog = getPermissionCatalog();
+      expect(gymCatalog.sectorKey).toBe('subscriptions_gym');
+      expect(gymCatalog.allPermissions).toContain('subscriptions.freeze');
+      expect(gymCatalog.allPermissions).not.toContain('pos.refund');
+      expect(gymCatalog.allPermissions).not.toContain('suppliers.manage');
+      expect(() => setRolePermissions('cashier', ['pos.refund']))
+        .toThrow('تحتوي قائمة الصلاحيات على صلاحية غير متوافقة مع القطاع الحالي');
+    } finally {
+      setActiveBusinessProfile('retail');
+      requireAuthSpy.mockRestore();
+      getByIdSpy.mockRestore();
     }
   });
 });

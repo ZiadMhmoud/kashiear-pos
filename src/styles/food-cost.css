@@ -1,0 +1,22 @@
+/* Food cost report */
+.fc { display: grid; gap: 16px; padding: 24px; max-inline-size: 1100px; margin-inline: auto; }
+.fc-head { display: flex; flex-wrap: wrap; align-items: flex-start; gap: 12px 20px; }
+.fc-head > div:first-child { flex: 1 1 280px; } .fc-head h1 { margin: 0; font-size: 1.5rem; } .fc-head p { margin: 4px 0 0; color: #8C7A69; font-weight: 600; font-size: 0.9rem; }
+.fc-tabs { display: flex; flex-wrap: wrap; gap: 8px; }
+.fc-tab { min-block-size: 38px; padding: 0 16px; border: 1px solid #F0DCCB; border-radius: 99px; background: #fff; font: inherit; font-weight: 700; cursor: pointer; }
+.fc-tab.is-on { background: #F97316; border-color: #F97316; color: #fff; }
+.fc-error { margin: 0; padding: 10px 14px; border-radius: 12px; background: #FDECEA; color: #B3261E; font-weight: 700; }
+.fc-warn { margin: 0; padding: 10px 14px; border-radius: 12px; background: #FDEFC8; color: #7A5200; font-weight: 700; }
+.fc-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+.fc-kpis article { display: grid; gap: 4px; padding: 14px 16px; border: 1px solid #F3E4D6; border-radius: 16px; background: rgba(255, 255, 255, 0.9); }
+.fc-kpis span { color: #8C7A69; font-size: 0.85rem; font-weight: 600; } .fc-kpis b { font-size: 1.4rem; font-variant-numeric: tabular-nums; }
+.fc-empty { padding: 40px 0; text-align: center; color: #8C7A69; }
+.fc-scroll { overflow-x: auto; border: 1px solid #F3E4D6; border-radius: 16px; background: #fff; }
+.fc-table { inline-size: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+.fc-table th, .fc-table td { padding: 10px 14px; text-align: start; white-space: nowrap; border-block-end: 1px solid #F7EDE2; }
+.fc-table thead th { color: #8C7A69; font-size: 0.8rem; background: #FFFAF4; }
+.fc-pill { padding: 2px 12px; border-radius: 99px; font-size: 0.78rem; font-weight: 800; }
+.fc-pill.is-ok { background: #D8F1E3; color: #1F7A4D; } .fc-pill.is-high { background: #FDECEA; color: #B3261E; } .fc-pill.is-missing { background: #FDEFC8; color: #9A6A0B; }
+.fc-norecipe { padding: 14px 16px; border: 1px dashed #E5CDB6; border-radius: 16px; }
+.fc-norecipe h2 { margin: 0; font-size: 1.05rem; } .fc-norecipe p { margin: 2px 0 8px; color: #8C7A69; font-size: 0.85rem; }
+.fc-norecipe ul { margin: 0; padding-inline-start: 18px; }

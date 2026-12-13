@@ -15,6 +15,7 @@ function WebhooksPage() {
   const [events, setEvents] = useState([]);
   const [hooks, setHooks] = useState([]);
   const [loading, setLoading] = useState(true);
+  const [newSecret, setNewSecret] = useState(null);
   const [error, setError] = useState('');
   const [sheet, setSheet] = useState(null); // { form, id } while open
   const [sheetClosing, setSheetClosing] = useState(false);
@@ -78,7 +79,7 @@ function WebhooksPage() {
     setSaving(true);
     try {
       if (sheet.id) await webhooksApi.updateWebhook({ id: sheet.id, ...sheet.form });
-      else await webhooksApi.createWebhook(sheet.form);
+      else setNewSecret(await webhooksApi.createWebhook(sheet.form));
       await load();
       closeSheet();
       setToast({ tone: 'ok', text: 'تم الحفظ' });
@@ -145,6 +146,15 @@ function WebhooksPage() {
         <button type="button" className="wh-btn wh-btn-primary" onClick={() => openSheet(null)}>+ ويب هوك جديد</button>
       </header>
 
+      {newSecret && (
+        <div className="wh-error" role="status">
+          <p>احفظ المفتاح السري دلوقتي، مش هيظهر تاني:</p>
+          <code dir="ltr">{newSecret.secret}</code>{' '}
+          <button type="button" className="wh-btn" onClick={() => copySecret(newSecret.secret)}>نسخ المفتاح</button>{' '}
+          <button type="button" className="wh-btn" onClick={() => setNewSecret(null)}>تم الحفظ</button>
+        </div>
+      )}
+
       {error && <div className="wh-error" role="alert">{error}</div>}
 
       {loading ? (
@@ -183,7 +193,6 @@ function WebhooksPage() {
                 <button type="button" className="wh-btn" onClick={() => test(hook)} disabled={testing === hook.id}>
                   {testing === hook.id ? 'بيختبر…' : 'اختبار'}
                 </button>
-                <button type="button" className="wh-btn" onClick={() => copySecret(hook.secret)}>نسخ المفتاح</button>
                 <button type="button" className="wh-btn" onClick={() => openSheet(hook)}>تعديل</button>
                 <button type="button" className="wh-btn wh-btn-danger" onClick={() => remove(hook)}>حذف</button>
               </div>

@@ -13,6 +13,7 @@ const {
 
 function registerAuthHandlers() {
   safeHandle('auth:isSetupRequired', () => authService.isSetupRequired());
+  safeHandle('auth:getSetupStatus', () => authService.getSetupStatus());
 
   safeHandle('auth:createInitialAdmin', createAdminSchema, (event, credentials) => {
     const callerId = event?.sender?.id ?? 'default';

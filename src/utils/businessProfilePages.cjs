@@ -4,6 +4,10 @@ const PAGE_MODULES = {
   pos: 'pos',
   kitchen: 'pos',
   reservations: 'pos',
+  'delivery-inbox': 'pos',
+  'food-cost': 'reports',
+  menu: 'pos',
+  waste: 'pos',
   batches: 'inventory',
   subscriptions: 'subscriptions',
   trainers: 'subscriptions',
@@ -64,7 +68,7 @@ const SECTOR_PAGE_POLICIES = {
   },
   cafe_restaurant: {
     allowedPages: [
-      'today', 'pos', 'kitchen', 'reservations', 'returns', 'products', 'branches',
+      'today', 'pos', 'menu', 'kitchen', 'reservations', 'delivery-inbox', 'food-cost', 'waste', 'returns', 'products', 'branches',
       'customers', 'crm', 'suppliers', 'shifts', 'reports', 'recommendations', 'users', 'attendance',
       'leaves', 'roles', 'salaries', 'settings', 'webhooks', 'enterprise',
       'screen-designer', 'profile',

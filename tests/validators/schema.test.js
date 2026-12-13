@@ -1,6 +1,8 @@
 const {
   v,
   ValidationError,
+  createSaleSchema,
+  createPurchaseSchema,
   addUserSchema,
   personalProfileSchema,
   createLeaveRequestSchema,
@@ -8,6 +10,13 @@ const {
   shiftFiltersSchema,
   reviewSchema,
 } = require('../../electron/validators/schema');
+const {
+  saleCreateBodySchema,
+  purchaseCreateBodySchema,
+} = require('../../electron/validators/zod/pos.schema');
+const {
+  centralSaleCreateSchema,
+} = require('../../electron/validators/zod/central.schema');
 const { validateProducts } = require('../../electron/validators/onboarding.validator');
 
 describe('database input validation', () => {
@@ -151,5 +160,43 @@ describe('database input validation', () => {
       .toThrow(ValidationError);
     expect(() => reviewSchema.validate({ rating: 2, consent: true }))
       .toThrow(ValidationError);
+  });
+
+  test('sale and purchase contracts do not require client unitPrice or totalAmount and Zod strips them', () => {
+    expect(() => createSaleSchema.validate({
+      items: [{ variantId: 1, quantity: 2 }],
+      paymentMethod: 'cash',
+    })).not.toThrow();
+
+    expect(() => createPurchaseSchema.validate({
+      supplierId: 1,
+      items: [{ product_name: 'صنف', quantity: 2, purchase_price: 50 }],
+      paidAmount: 50,
+    })).not.toThrow();
+
+    const parsedPosSale = saleCreateBodySchema.parse({
+      items: [{ variantId: 1, quantity: 2, unitPrice: 0.01, note: 'بدون سكر' }],
+      paymentMethod: 'cash',
+    });
+    expect(parsedPosSale.items[0]).toEqual({ variantId: 1, quantity: 2, note: 'بدون سكر' });
+    expect(parsedPosSale.items[0]).not.toHaveProperty('unitPrice');
+
+    const parsedPurchase = purchaseCreateBodySchema.parse({
+      supplierId: 1,
+      items: [{ product_name: 'صنف', quantity: 2, purchase_price: 50 }],
+      totalAmount: 1,
+      paidAmount: 50,
+    });
+    expect(parsedPurchase).not.toHaveProperty('totalAmount');
+
+    const parsedCentralSale = centralSaleCreateSchema.parse({
+      items: [{ variantId: 3, quantity: 1, unitPrice: 0.01 }],
+      totalAmount: 0.01,
+      total_amount: 0.01,
+      paymentMethod: 'card',
+    });
+    expect(parsedCentralSale.items[0]).not.toHaveProperty('unitPrice');
+    expect(parsedCentralSale).not.toHaveProperty('totalAmount');
+    expect(parsedCentralSale).not.toHaveProperty('total_amount');
   });
 });

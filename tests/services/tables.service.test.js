@@ -24,8 +24,8 @@ const inventoryRepo = require('../../electron/repositories/inventory.repository'
 let burgerId;
 let teaId;
 
-function makeVariant(name, price) {
-  const productId = productsRepo.create({ name, categoryId: null, description: '' });
+function makeVariant(name, price, kind = 'stock') {
+  const productId = productsRepo.create({ name, categoryId: null, description: '', kind });
   const variantId = variantsRepo.create({
     productId, purchasePrice: price / 2, sellingPrice: price, stockQuantity: 20, lowStockThreshold: 1,
   });
@@ -204,7 +204,7 @@ test('a recipe item takes its ingredients out of stock, not itself', () => {
   const returnsService = require('../../electron/services/returns.service');
   const bunId = makeVariant('عيش برجر', 4); // cost 2, stock 20
   const beefId = makeVariant('لحمة مفرومة كجم', 300); // cost 150, stock 20
-  const comboId = makeVariant('كومبو برجر', 120);
+  const comboId = makeVariant('كومبو برجر', 120, 'menu');
 
   expect(() => recipesService.setRecipe(comboId, [{ variantId: comboId, quantity: 1 }])).toThrow('مكون في وصفته');
   expect(() => recipesService.setRecipe(comboId, [{ variantId: bunId, quantity: 0 }])).toThrow('كمية المكون');
@@ -448,5 +448,59 @@ describe('the check printed before payment', () => {
     const weird = makeVariant('<b>برجر</b> & كولا', 10);
     tablesService.sendRound(tab.id, [{ variantId: weird, quantity: 1 }]);
     expect(getCheckHtml(tab.id)).toContain('&lt;b&gt;برجر&lt;/b&gt; &amp; كولا');
+  });
+});
+
+describe('split check', () => {
+  const freshTable = (name) => tablesService.addTable(name).find((t) => t.name === name);
+  const methodOf = (saleId) => mockDb.prepare('SELECT payment_method FROM sales WHERE id = ?').get(saleId).payment_method;
+
+  test('each part is paid by its own method and the parts add up to the whole check', () => {
+    const tab = tablesService.openTab(freshTable('تقسيم بطرق دفع').id);
+    const [burgerLine, teaLine] = tablesService.sendRound(tab.id, [{ variantId: burgerId, quantity: 1 }, { variantId: teaId, quantity: 2 }]).items;
+    const cash = salesService.createSale({ items: [], paymentMethod: 'cash', tableTabId: tab.id, tabItemIds: [burgerLine.id] });
+    const card = salesService.createSale({ items: [], paymentMethod: 'card', tableTabId: tab.id, tabItemIds: [teaLine.id] });
+    expect(methodOf(cash.saleId)).toBe('cash');
+    expect(methodOf(card.saleId)).toBe('card');
+    expect(cash.totalAmount + card.totalAmount).toBe(110);
+    expect(card.tabClosed).toBe(true);
+  });
+
+  test('service charge is added to every part, and the parts still sum to the whole check', () => {
+    const settings = require('../../electron/repositories/settings.repository');
+    settings.set('service_charge_percent', '10');
+    try {
+      const tab = tablesService.openTab(freshTable('تقسيم بخدمة').id);
+      const [burgerLine, teaLine] = tablesService.sendRound(tab.id, [{ variantId: burgerId, quantity: 1 }, { variantId: teaId, quantity: 2 }]).items;
+      const first = salesService.createSale({ items: [], paymentMethod: 'cash', tableTabId: tab.id, tabItemIds: [burgerLine.id] });
+      const second = salesService.createSale({ items: [], paymentMethod: 'cash', tableTabId: tab.id, tabItemIds: [teaLine.id] });
+      expect(first.totalAmount).toBe(88); // 80 + 10%
+      expect(second.totalAmount).toBe(33); // 30 + 10%
+      expect(first.totalAmount + second.totalAmount).toBe(121); // (80 + 30) * 1.10
+      expect(salesService.getSaleById(first.saleId).service_charge).toBe(8);
+    } finally {
+      settings.set('service_charge_percent', '0');
+    }
+  });
+
+  test('paying nothing, or a line from another check, is refused and the check is untouched', () => {
+    const mine = tablesService.openTab(freshTable('تقسيم أولى').id);
+    const other = tablesService.openTab(freshTable('تقسيم تانية').id);
+    const [mineLine] = tablesService.sendRound(mine.id, [{ variantId: teaId, quantity: 1 }]).items;
+    const [otherLine] = tablesService.sendRound(other.id, [{ variantId: teaId, quantity: 1 }]).items;
+    expect(() => salesService.createSale({ items: [], paymentMethod: 'cash', tableTabId: mine.id, tabItemIds: [] })).toThrow('اختار الأصناف');
+    expect(() => salesService.createSale({ items: [], paymentMethod: 'cash', tableTabId: mine.id, tabItemIds: [mineLine.id, otherLine.id] }))
+      .toThrow('اتدفعت بالفعل أو مش في الحساب ده');
+    expect(tablesService.getOpenTab(mine.id)).toMatchObject({ total: 15, paid_total: 0 });
+    expect(tablesService.getOpenTab(other.id)).toMatchObject({ total: 15, paid_total: 0 });
+  });
+
+  test('a check with a paid part cannot be cancelled and a paid part keeps the table taken until the rest is paid', () => {
+    const table = freshTable('تقسيم وإلغاء');
+    const tab = tablesService.openTab(table.id);
+    const [burgerLine] = tablesService.sendRound(tab.id, [{ variantId: burgerId, quantity: 1 }, { variantId: teaId, quantity: 1 }]).items;
+    salesService.createSale({ items: [], paymentMethod: 'cash', tableTabId: tab.id, tabItemIds: [burgerLine.id] });
+    expect(() => tablesService.cancelTab(tab.id)).toThrow('لازم يتدفع');
+    expect(tablesService.getTables().find((t) => t.id === table.id).tab_id).toBe(tab.id);
   });
 });

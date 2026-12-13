@@ -3,7 +3,7 @@ import { describe, expect, test } from 'vitest';
 import { handle } from '../src/index.js';
 
 const DEVICE = 'a'.repeat(64);
-const TOKEN = 'tok_ABCDEFGHIJKLMNOP';
+const TOKEN = 'tok_ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789abcde';
 const KEY = 'c'.repeat(64);
 
 // Minimal D1 stand-in: just enough for the queries the tracking routes run.
@@ -80,5 +80,45 @@ describe('customer tracking', () => {
     await handle(put({ device: DEVICE, key: KEY, data: bad }), env, 1);
     const html = await (await handle(new Request(`https://x.workers.dev/t/${TOKEN}`), env, 2)).text();
     expect(html).not.toContain('</script><script>alert(1)');
+    expect(html).toMatch(/script-src 'nonce-[0-9a-f]{32}'/);
+    expect(html).not.toContain("script-src 'unsafe-inline'");
+  });
+
+  test('stores only SHA-256 hash in D1, strips cost/profit/internal notes, and returns 410 after expiry', async () => {
+    const env = { DB: fakeD1() };
+    const dirty = {
+      ...snapshot(),
+      expires_at: '2026-12-10T00:00:00.000Z',
+      profit: 900,
+      internal_notes: 'سري',
+      lines: [{ description: 'تغيير زيت', quantity: 1, total: 500, unit_cost: 200 }],
+    };
+    await handle(put({ device: DEVICE, key: KEY, data: dirty }), env, 1_000);
+    expect(env.DB.tracking.has(TOKEN)).toBe(false);
+
+    const data = await (await handle(new Request(`https://x.workers.dev/t/${TOKEN}/data`), env, 2_000)).json();
+    expect(data.profit).toBeUndefined();
+    expect(data.internal_notes).toBeUndefined();
+    expect(data.lines[0].unit_cost).toBeUndefined();
+
+    const afterExpiry = Date.parse('2026-12-11T00:00:00.000Z');
+    const expiredRes = await handle(new Request(`https://x.workers.dev/t/${TOKEN}/data`), env, afterExpiry);
+    expect(expiredRes.status).toBe(410);
+  });
+
+  test('rate-limits brute-force token guessing per IP with 429', async () => {
+    const env = { DB: fakeD1() };
+    let status = 0;
+    for (let i = 0; i < 17; i += 1) {
+      const res = await handle(
+        new Request(`https://x.workers.dev/t/guess_bad_${i}`, {
+          headers: { 'CF-Connecting-IP': '198.51.100.42' },
+        }),
+        env,
+        10_000 + i
+      );
+      status = res.status;
+    }
+    expect(status).toBe(429);
   });
 });

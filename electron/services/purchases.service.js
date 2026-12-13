@@ -25,24 +25,41 @@ function createPurchase(data) {
     if (!item.product_name || !item.product_name.trim()) {
       throw new Error('اسم الصنف مطلوب لجميع بنود الفاتورة');
     }
-    if (Number(item.quantity) <= 0) {
+    const quantity = Number(item.quantity);
+    if (!Number.isFinite(quantity) || quantity <= 0) {
       throw new Error(`الكمية غير صحيحة للصنف: ${item.product_name}`);
     }
-    if (Number(item.purchase_price) < 0) {
+    const purchasePrice = Number(item.purchase_price);
+    if (
+      item.purchase_price === undefined
+      || item.purchase_price === null
+      || item.purchase_price === ''
+      || !Number.isFinite(purchasePrice)
+      || purchasePrice < 0
+    ) {
       throw new Error(`سعر الشراء غير صحيح للصنف: ${item.product_name}`);
+    }
+    if (item.selling_price !== undefined && item.selling_price !== null && item.selling_price !== '') {
+      const sellingPrice = Number(item.selling_price);
+      if (!Number.isFinite(sellingPrice) || sellingPrice < 0) {
+        throw new Error(`سعر البيع غير صحيح للصنف: ${item.product_name}`);
+      }
     }
   }
 
-  const calculatedTotal = data.items.reduce(
-    (sum, item) => sum + Number(item.quantity || 1) * Number(item.purchase_price || 0),
-    0
-  );
+  const calculatedTotal = Math.round(
+    data.items.reduce(
+      (sum, item) => sum + Number(item.quantity) * Number(item.purchase_price),
+      0
+    ) * 100
+  ) / 100;
 
-  const totalAmount = data.totalAmount != null ? Number(data.totalAmount) : calculatedTotal;
+  // Always compute totalAmount on the server from line items; ignore any client-supplied total.
+  const totalAmount = calculatedTotal;
   const paidAmount = Number(data.paidAmount || 0);
   const paymentMethod = data.paymentMethod || 'cash';
 
-  if (paidAmount < 0 || paidAmount > totalAmount) {
+  if (!Number.isFinite(paidAmount) || paidAmount < 0 || paidAmount > totalAmount) {
     throw new Error('المبلغ المدفوع يجب أن يكون بين 0 وإجمالي الفاتورة');
   }
 

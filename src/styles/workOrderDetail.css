@@ -174,3 +174,14 @@
 .wod-save-preset { display: flex; align-items: center; gap: 6px; font-size: 13px; }
 .wod-price { inline-size: 84px; padding: 4px 6px; border: 1px solid var(--wk-line, #e2e8f0); border-radius: 6px; font: inherit; }
 .ci-warranty { margin: 0 0 12px; }
+.wod-diag textarea { inline-size: 100%; box-sizing: border-box; padding: 10px 12px; border: 1px solid #F0DCCB; border-radius: 12px; font: inherit; resize: vertical; background: #FFFBF7; }
+.wtc-qr-sheet { display: grid; gap: 14px; justify-items: center; text-align: center; max-inline-size: 420px; }
+.wtc-qr-img { inline-size: 240px; block-size: 240px; border-radius: 16px; border: 1px solid #F0DCCB; background: #fff; padding: 8px; }
+.wtc-url-box { display: grid; gap: 10px; inline-size: 100%; text-align: start; }
+.wtc-url-row { display: grid; gap: 4px; } .wtc-url-row small { color: var(--wk-muted); font-weight: 700; font-size: 0.78rem; }
+.wtc-url-line { display: flex; gap: 8px; align-items: center; } .wtc-url-line code { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 6px 10px; border-radius: 10px; background: #FFF8F0; border: 1px solid #F0DCCB; font-size: 0.8rem; }
+.wtc-mode-pill { padding: 4px 12px; border-radius: 999px; font-size: 0.78rem; font-weight: 800; background: #FFF3CF; color: #7A4B00; }
+.wtc-mode-pill.is-cloud, .wtc-mode-pill.is-tunnel { background: #E1F4E8; color: #15803D; }
+.wtc-hint { margin: 0; font-size: 0.78rem; color: var(--wk-muted); line-height: 1.6; }
+.wtc-setup { display: grid; gap: 10px; inline-size: 100%; padding-block-start: 12px; border-block-start: 1px dashed #F0DCCB; text-align: start; }
+.wtc-setup input { min-block-size: 38px; padding: 0 10px; border: 1px solid #F0DCCB; border-radius: 10px; font: inherit; font-size: 0.85rem; }

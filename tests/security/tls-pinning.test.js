@@ -9,15 +9,21 @@ const tlsPin = require('../../electron/security/tlsPin');
 // Real TLS: two LAN servers with certificates generated exactly like the app does.
 function startServer(certDir) {
   const creds = getOrCreateCert(certDir);
+  let tlsConnections = 0;
   const server = https.createServer({ key: creds.key, cert: creds.cert }, (req, res) => {
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ status: 'online', path: req.url, method: req.method }));
+  });
+  server.on('secureConnection', () => {
+    tlsConnections += 1;
   });
   return new Promise((resolve) => {
     server.listen(0, '127.0.0.1', () => resolve({
       server,
       baseUrl: `https://127.0.0.1:${server.address().port}`,
       fingerprint256: creds.fingerprint256,
+      getTlsConnections: () => tlsConnections,
+      resetTlsConnections: () => { tlsConnections = 0; },
     }));
   });
 }
@@ -33,7 +39,11 @@ describe('Security: LAN certificate pinning (real TLS)', () => {
   });
 
   afterAll(async () => {
-    await Promise.all([real, impostor].map(({ server }) => new Promise((r) => server.close(r))));
+    tlsPin.clearPinnedAgents();
+    await Promise.all([real, impostor].map(({ server }) => {
+      server.closeIdleConnections?.();
+      return new Promise((r) => server.close(r));
+    }));
     fs.rmSync(tmp, { recursive: true, force: true });
   });
 
@@ -76,6 +86,42 @@ describe('Security: LAN certificate pinning (real TLS)', () => {
     await expect(tlsPin.probeServer(real.baseUrl)).resolves.toEqual({
       serverInfo: { status: 'online', path: '/api/health', method: 'GET' },
       fingerprint256: real.fingerprint256,
+    });
+  });
+
+  test('reuses pooled TLS connection across sequential pinned requests and isolates pins', async () => {
+    tlsPin.clearPinnedAgents();
+    const pin = await tlsPin.fetchServerCertificate(real.baseUrl);
+
+    // First request establishes the pooled TLS connection
+    const first = await tlsPin.pinnedRequest(`${real.baseUrl}/api/products?i=0`, { pin });
+    expect(first.ok).toBe(true);
+
+    // Subsequent requests with the same pin must open 0 new TLS connections
+    real.resetTlsConnections();
+    for (let i = 1; i <= 4; i += 1) {
+      const res = await tlsPin.pinnedRequest(`${real.baseUrl}/api/products?i=${i}`, { pin });
+      expect(res.ok).toBe(true);
+    }
+    expect(real.getTlsConnections()).toBe(0);
+
+    // A forged fingerprint must not reuse the open pooled socket
+    const forged = { ...pin, fingerprint256: Array(32).fill('00').join(':') };
+    await expect(tlsPin.pinnedRequest(`${real.baseUrl}/api/health`, { pin: forged })).rejects.toThrow('تغيّرت');
+
+    // Clearing pooled agents forces a new TLS connection on the next request
+    tlsPin.clearPinnedAgents();
+    const resAfterClear = await tlsPin.pinnedRequest(`${real.baseUrl}/api/products`, { pin });
+    expect(resAfterClear.ok).toBe(true);
+    expect(real.getTlsConnections()).toBe(1);
+  });
+
+  test('probeCaTrustedServer rejects self-signed certs and accepts CA-trusted certs', async () => {
+    await expect(tlsPin.probeCaTrustedServer(real.baseUrl)).rejects.toThrow('شهادة الخادم الموثوقة');
+    const pin = await tlsPin.fetchServerCertificate(real.baseUrl);
+    await expect(tlsPin.probeCaTrustedServer(real.baseUrl, 3000, { ca: pin.pem })).resolves.toEqual({
+      serverInfo: { status: 'online', path: '/api/health', method: 'GET' },
+      trustedByCa: true,
     });
   });
 });

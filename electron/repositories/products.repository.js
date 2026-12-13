@@ -2,14 +2,16 @@ const { db } = require('../database/db');
 
 function create(product) {
   const stmt = db.prepare(`
-    INSERT INTO products (name, description, category_id, image_path)
-    VALUES (?, ?, ?, ?)
+    INSERT INTO products (name, description, category_id, image_path, kind, is_service)
+    VALUES (?, ?, ?, ?, ?, ?)
   `);
   const result = stmt.run(
     product.name,
     product.description || null,
     product.categoryId || null,
-    product.imagePath || null
+    product.imagePath || null,
+    product.kind || 'stock',
+    product.kind === 'menu' ? 1 : 0
   );
   return result.lastInsertRowid;
 }
@@ -35,6 +37,11 @@ function update(id, product) {
   );
 }
 
+// A dish is sold without stock of its own (it has no stock; its recipe's ingredients are taken out instead).
+function setKind(id, kind) {
+  return db.prepare('UPDATE products SET kind = ?, is_service = ? WHERE id = ?').run(kind, kind === 'menu' ? 1 : 0, id);
+}
+
 function archive(id) {
   return db.prepare('UPDATE products SET is_active = 0 WHERE id = ?').run(id);
 }
@@ -46,7 +53,7 @@ function getAllActiveWithCategory() {
   if (!activeWithCategoryStmt) {
     activeWithCategoryStmt = db.prepare(`
       SELECT
-        p.id, p.name, p.description, p.category_id, p.image_path, p.is_service, p.sold_by_weight, p.created_at,
+        p.id, p.name, p.description, p.category_id, p.image_path, p.is_service, p.sold_by_weight, p.kind, p.created_at,
         c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id
@@ -57,4 +64,4 @@ function getAllActiveWithCategory() {
   return activeWithCategoryStmt.all();
 }
 
-module.exports = { create, getAll, getById, update, archive, getAllActiveWithCategory };
+module.exports = { create, getAll, getById, update, setKind, archive, getAllActiveWithCategory };

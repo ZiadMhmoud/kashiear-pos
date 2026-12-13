@@ -1,6 +1,7 @@
 const { logWarn } = require('./logger.service');
 const crypto = require('node:crypto');
 const fs = require('node:fs');
+const os = require('node:os');
 const path = require('node:path');
 const { performance } = require('node:perf_hooks');
 const { verifyTimeResponse } = require('../security/licenseSigning');
@@ -13,9 +14,13 @@ const CACHE_DURATION_MS = 15 * 60_000;
 // After a failed check the server is not asked again for this long: offline, every IPC call and timer
 // would otherwise wait up to 5 s on a dead connection (wifi up, no internet).
 const RETRY_AFTER_FAILURE_MS = 60_000;
+const RETRY_WHEN_LOCKED_MS = 5_000;
+const FETCH_TIMEOUT_MS = 6_000;
+// Device clock further than this from the server's UTC counts as wrong.
+const CLOCK_SKEW_LIMIT_MS = 15 * 60_000;
 // How long the shop may keep selling without reaching the time server,
 // counted from the last successful check.
-const OFFLINE_GRACE_MS = 7 * 24 * 60 * 60 * 1000;
+const OFFLINE_GRACE_MS = 10 * 24 * 60 * 60 * 1000;
 const CLOCK_TOLERANCE_MS = 60_000;
 const LAST_SEEN_WRITE_INTERVAL_MS = 60_000;
 
@@ -93,7 +98,9 @@ function offlineTrustedNow(networkError) {
   const runtime = savedRuntime + (runtimeMark == null ? 0 : monotonicNow - runtimeMark);
   const elapsed = Math.max(wallNow - anchorWall, runtime);
   if (elapsed > OFFLINE_GRACE_MS) {
-    throw new Error('انتهت مدة العمل بدون إنترنت (7 أيام). اتصل بالإنترنت مرة واحدة للتحقق من الترخيص.');
+    // Surface why the server check failed; otherwise "connected but offline" is undiagnosable.
+    const why = networkError?.message ? ` (سبب فشل الاتصال بالخادم: ${networkError.message})` : '';
+    throw new Error(`انتهت مدة العمل بدون إنترنت (10 أيام). اتصل بالإنترنت مرة واحدة للتحقق من الترخيص.${why}`);
   }
 
   if (runtimeMark == null || monotonicNow - runtimeMark >= LAST_SEEN_WRITE_INTERVAL_MS) {
@@ -130,6 +137,7 @@ async function fetchTrustedTimeOrFallback(endpoint) {
   } catch (error) {
     if (error.code === 'LICENSE_TIME_ROLLBACK') throw error;
     lastFailure = { at: performance.now(), error };
+    logWarn('License time server check failed:', error.message, error.cause?.code || '');
     return offlineTrustedNow(error);
   }
 }
@@ -185,11 +193,17 @@ async function fetchTrustedTime(endpoint) {
   const startedAt = performance.now();
   let response;
   try {
-    response = await fetch(url, {
-      headers: { Accept: 'application/json' },
-      cache: 'no-store',
-      signal: AbortSignal.timeout(5000),
-    });
+    // Chromium's stack follows the system proxy/certs/VPN like a browser; plain Node fetch ignores them
+    // and fails on machines that are online only through a proxy or an antivirus-inspected connection.
+    // Each attempt gets its own deadline: a slow first connection (cold DNS) must not leave the fallback with none.
+    const options = () => ({ headers: { Accept: 'application/json' }, cache: 'no-store', signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+    const net = require('electron').net;
+    try {
+      if (!net?.fetch) throw new Error('no electron net');
+      response = await net.fetch(url.toString(), options());
+    } catch {
+      response = await fetch(url, options());
+    }
   } catch (error) {
     throw new Error(`تعذر التحقق من وقت الترخيص عبر الإنترنت: ${error.message}`);
   }
@@ -223,6 +237,7 @@ async function fetchTrustedTime(endpoint) {
     if (estimatedServerTime < previousEstimate - 60_000) {
       const error = new Error('وقت خادم الترخيص رجع إلى الخلف؛ تم إيقاف العمليات لحماية مدة التجربة');
       error.code = 'LICENSE_TIME_ROLLBACK';
+      require('./errorReporter.service').report('security:time_rollback', 'license server time went backwards');
       throw error;
     }
   }
@@ -244,7 +259,15 @@ async function getTrustedNow() {
   }
 
   if (lastFailure && monotonicNow - lastFailure.at < RETRY_AFTER_FAILURE_MS) {
-    return offlineTrustedNow(lastFailure.error);
+    // Inside the grace period, skip the dead connection. Past it (or clock rolled back) the shop is
+    // locked until the server answers, so always ask again: the user may be online now.
+    try {
+      return offlineTrustedNow(lastFailure.error);
+    } catch (lockedError) {
+      // Locked: ask again on a manual retry, but not on every IPC call (each would wait on a dead connection).
+      if (monotonicNow - lastFailure.at < RETRY_WHEN_LOCKED_MS) throw lockedError;
+      lastFailure = null;
+    }
   }
 
   if (!pendingRequest) {
@@ -259,6 +282,59 @@ async function getTrustedNow() {
 function getReachability() {
   if (lastFailure) return false;
   return cachedTime ? true : null;
+}
+
+// Is any network card up with a usable address? (Link-local 169.254.x / fe80:: means no real network.)
+function hasNetworkAdapter() {
+  return Object.values(os.networkInterfaces()).some((list) => (list || []).some(
+    (a) => !a.internal && !a.address.startsWith('169.254.') && !a.address.toLowerCase().startsWith('fe80:'),
+  ));
+}
+
+// After a failed check the badge would stay "offline" until the 15-minute cache ran out. Ask the server again
+// (at most every 10 s) so a recovered connection shows up within one status poll.
+async function recheckIfFailed() {
+  if (!lastFailure || performance.now() - lastFailure.at < 2 * RETRY_WHEN_LOCKED_MS) return;
+  const endpoint = getTimeEndpoint();
+  if (!endpoint) return;
+  if (!pendingRequest) {
+    pendingRequest = fetchTrustedTimeOrFallback(endpoint).finally(() => {
+      pendingRequest = null;
+    });
+  }
+  try { await pendingRequest; } catch { /* the failure state itself is what gets reported */ }
+}
+
+// How far the device clock is from the licence server's UTC (ms, + = device ahead). Live from the monotonic
+// clock, so it reacts the moment the user fixes the clock. A wrong timezone alone does not show: UTC is compared.
+// null until the server has answered once this session.
+function liveSkewMs() {
+  if (!cachedTime) return null;
+  return Math.round(Date.now() - (cachedTime.serverTime + performance.now() - cachedTime.monotonicTime));
+}
+
+// The monotonic clock may pause while the PC sleeps, which looks like a skew. So a skew over the limit is
+// only reported after a fresh server answer confirms it; with no answer there is no verdict (null).
+async function getClockSkewMs() {
+  const skew = liveSkewMs();
+  if (skew == null || Math.abs(skew) <= CLOCK_SKEW_LIMIT_MS) return skew;
+  const endpoint = getTimeEndpoint();
+  if (!endpoint) return null;
+  try {
+    if (!pendingRequest) {
+      pendingRequest = fetchTrustedTimeOrFallback(endpoint).finally(() => {
+        pendingRequest = null;
+      });
+    }
+    await pendingRequest;
+  } catch {
+    return null;
+  }
+  const confirmed = lastFailure ? null : liveSkewMs();
+  if (confirmed != null && Math.abs(confirmed) > CLOCK_SKEW_LIMIT_MS) {
+    require('./errorReporter.service').report('security:clock_skew', 'PC clock differs from license server by over 15 min');
+  }
+  return confirmed;
 }
 
 function resetForTesting() {
@@ -297,6 +373,9 @@ module.exports = {
   claimLicense,
   getTrustedNow,
   getReachability,
+  hasNetworkAdapter,
+  recheckIfFailed,
+  getClockSkewMs,
   getTimeEndpoint,
   resetForTesting,
   setAnchorStoreForTesting,

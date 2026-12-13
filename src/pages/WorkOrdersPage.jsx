@@ -9,6 +9,7 @@ import VehiclePlate from '../components/workshop/VehiclePlate.jsx';
 import VehicleDrawer from '../components/workshop/VehicleDrawer.jsx';
 import CheckInDialog from '../components/workshop/CheckInDialog.jsx';
 import WorkOrderDetail from '../components/workshop/WorkOrderDetail.jsx';
+import { makeIdempotencyKey } from '../utils/idempotencyKey.js';
 import '../styles/workshop.css';
 import '../styles/vehicles.css';
 import '../styles/workOrders.css';
@@ -143,9 +144,21 @@ export default function WorkOrdersPage() {
   const tableItems = useMemo(() => items.filter((o) => (statusFilter === 'active' ? o.status !== 'delivered' && o.status !== 'cancelled' : statusFilter === 'all' ? true : o.status === statusFilter)), [items, statusFilter]);
   const stats = data?.stats;
 
+  const movingRef = useRef(new Set());
   async function move(order, status) {
-    if (order.status === status) return;
-    try { await workshopApi.setWorkOrderStatus(order.id, status); notify(`${order.order_number}: ${LABEL[status]}`); await load(); } catch (err) { notify(err.message || 'تعذر نقل الأمر', 'danger'); }
+    if (order.status === status || movingRef.current.has(order.id)) return;
+    movingRef.current.add(order.id);
+    const idempotencyKey = makeIdempotencyKey(`move_${status}`, order.id);
+    try {
+      await workshopApi.setWorkOrderStatus(order.id, status, { version: order.version, idempotencyKey });
+      notify(`${order.order_number}: ${LABEL[status]}`);
+      await load();
+    } catch (err) {
+      notify(err.message || 'تعذر نقل الأمر', 'danger');
+      await load();
+    } finally {
+      movingRef.current.delete(order.id);
+    }
   }
   function onPick(action, order, extra) {
     if (action === 'open') setOpenId(order.id);
@@ -283,11 +296,21 @@ function AssignSheet({ order, mechanics, onClose, onSaved }) {
   const [name, setName] = useState(order.mechanic || '');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const lockRef = useRef(false);
   async function save(e) {
     e.preventDefault();
+    if (lockRef.current) return;
     if (!name.trim()) { setError('اكتب اسم الفني'); return; }
+    lockRef.current = true;
     setBusy(true);
-    try { await workshopApi.updateWorkOrder(order.id, { mechanic: name.trim() }); onSaved(); } catch (err) { setError(err.message || 'تعذر الإسناد'); setBusy(false); }
+    try {
+      await workshopApi.updateWorkOrder(order.id, { mechanic: name.trim(), version: order.version });
+      onSaved();
+    } catch (err) {
+      setError(err.message || 'تعذر الإسناد');
+      lockRef.current = false;
+      setBusy(false);
+    }
   }
   return (
     <MacSheet title="إسناد فني" subtitle={`${order.order_number} · ${order.plate}`} onClose={onClose}>
@@ -306,9 +329,22 @@ function AssignSheet({ order, mechanics, onClose, onSaved }) {
 function CancelSheet({ order, onClose, onDone }) {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
+  const lockRef = useRef(false);
   async function run() {
+    if (lockRef.current) return;
+    lockRef.current = true;
     setBusy(true);
-    try { await workshopApi.setWorkOrderStatus(order.id, 'cancelled'); onDone(); } catch (err) { setError(err.message || 'تعذر الإلغاء'); setBusy(false); }
+    try {
+      await workshopApi.setWorkOrderStatus(order.id, 'cancelled', {
+        version: order.version,
+        idempotencyKey: makeIdempotencyKey('cancel', order.id),
+      });
+      onDone();
+    } catch (err) {
+      setError(err.message || 'تعذر الإلغاء');
+      lockRef.current = false;
+      setBusy(false);
+    }
   }
   return (
     <MacSheet title="إلغاء أمر الشغل؟" subtitle={`${order.order_number} · ${order.customer_name}`} onClose={onClose}>

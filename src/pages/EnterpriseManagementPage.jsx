@@ -1,6 +1,6 @@
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useMemo } from 'react';
 import { useBusinessProfile } from '../contexts/BusinessProfileContext.jsx';
-import ALL_PERMISSIONS_BY_MODULE from '../../shared/permissions.json';
+import { getSectorPermissionMeta } from '../utils/sectorPermissions.js';
 
 import PageTutorial from '../components/PageTutorial.jsx';
 import * as enterpriseApi from '../api/enterprise.js';
@@ -44,17 +44,30 @@ function EnterpriseManagementPage({ onNavigate }) {
     role_name: '',
     description: ''
   });
+  const [serverCatalog, setServerCatalog] = useState(null);
+  const sectorPermMeta = useMemo(
+    () => (serverCatalog ? {
+      ...serverCatalog,
+      permissionSet: new Set(serverCatalog.allPermissions || []),
+      sensitive: new Set(serverCatalog.sensitive || []),
+    } : getSectorPermissionMeta(activeProfile?.key || 'retail')),
+    [serverCatalog, activeProfile?.key]
+  );
   const loadData = useCallback(async () => {
     setLoading(true);
     try {
-      const [modsList, profsList, activeProf, attrsList, autosList, rolesList] = await Promise.all([
+      const [modsList, profsList, activeProf, attrsList, autosList, rolesList, catalogData] = await Promise.all([
         enterpriseApi.getSystemModules.ifAvailable() || [],
         enterpriseApi.getBusinessProfiles.ifAvailable() || [],
         enterpriseApi.getActiveBusinessProfile.ifAvailable() || null,
         enterpriseApi.getAttributeDefinitions.ifAvailable() || [],
         enterpriseApi.getAutomationRules.ifAvailable() || [],
-        enterpriseApi.getSystemRoles.ifAvailable() || []
+        enterpriseApi.getSystemRoles.ifAvailable() || [],
+        enterpriseApi.getPermissionCatalog?.ifAvailable?.() || null,
       ]);
+      if (catalogData && Array.isArray(catalogData.groups)) {
+        setServerCatalog(catalogData);
+      }
 
       const collections = [
         ['أقسام النظام', modsList],
@@ -194,6 +207,10 @@ function EnterpriseManagementPage({ onNavigate }) {
     if (selectedRolePermissions.includes(permissionKey)) {
       setSelectedRolePermissions(selectedRolePermissions.filter(p => p !== permissionKey));
     } else {
+      if (sectorPermMeta.sensitive.has(permissionKey)) {
+        const warning = sectorPermMeta.dangerWarnings?.[permissionKey] || 'صلاحية خطيرة وحساسة.';
+        setMessage({ type: 'error', text: `⚠️ تحذير: الصلاحية (${permissionKey}) خطيرة — ${warning}` });
+      }
       setSelectedRolePermissions([...selectedRolePermissions, permissionKey]);
     }
   };
@@ -231,7 +248,9 @@ function EnterpriseManagementPage({ onNavigate }) {
   const handleSaveRolePermissions = async () => {
     try {
       if (enterpriseApi.setRolePermissions.isAvailable()) {
-        await enterpriseApi.setRolePermissions(selectedRoleKey, selectedRolePermissions);
+        const allowedSet = sectorPermMeta.permissionSet;
+        const cleanPermissions = selectedRolePermissions.filter(p => allowedSet.has(p));
+        await enterpriseApi.setRolePermissions(selectedRoleKey, cleanPermissions);
         setMessage({ type: 'success', text: `تمت تحديثات صلاحيات الدور ${selectedRoleKey} بنجاح` });
         await loadData();
       }
@@ -674,7 +693,7 @@ function EnterpriseManagementPage({ onNavigate }) {
                   </div>
                 ) : (
                   <div style={{ display: 'flex', flexDirection: 'column', gap: '16px' }}>
-                    {ALL_PERMISSIONS_BY_MODULE.map(group => {
+                    {sectorPermMeta.groups.map(group => {
                       const hasAll = group.permissions.every(p => selectedRolePermissions.includes(p));
                       return (
                         <div key={group.moduleKey} style={{ border: '1px solid #f3f4f6', borderRadius: '8px', padding: '12px 16px', backgroundColor: '#fafafa' }}>

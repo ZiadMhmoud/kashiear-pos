@@ -11,8 +11,12 @@ initDatabase();
 runAllMigrations();
 require('../../electron/database/migrations/autoWorkshop').ensureAutoWorkshop(db);
 
+const https = require('node:https');
 const workshop = require('../../electron/services/autoWorkshop.service');
 const tracking = require('../../electron/services/tracking.service');
+const localTrackingServer = require('../../electron/services/localTrackingServer.service');
+const { resetTrackingRateLimits } = require('../../electron/services/rateLimiter');
+const tlsPin = require('../../electron/security/tlsPin');
 const licenseClock = require('../../electron/services/licenseClock.service');
 
 const PHOTO = `data:image/jpeg;base64,${Buffer.from('tiny').toString('base64')}`;
@@ -20,7 +24,12 @@ let order;
 
 // The test database is shared between runs and suites: leave no vehicles behind (they make the app guess the workshop sector).
 const wipe = () => db.exec('DELETE FROM work_order_events; DELETE FROM work_order_photos; DELETE FROM work_order_lines; DELETE FROM work_orders; DELETE FROM vehicles;');
-afterAll(() => { wipe(); db.exec("DELETE FROM customers WHERE phone = '01099998888'"); });
+afterAll(async () => {
+  tlsPin.clearPinnedAgents();
+  await localTrackingServer.stop();
+  wipe();
+  db.exec("DELETE FROM customers WHERE phone = '01099998888'");
+});
 
 beforeAll(() => {
   wipe();
@@ -67,10 +76,12 @@ describe('اللقطة اللي العميل بيشوفها', () => {
     expect(tracking.buildSnapshot(order.id).due).toBe(800);
   });
 
-  test('تحديث الفني بيظهر بعنوان وتفصيلة، وبيرفض الفاضي', () => {
-    tracking.addUpdate(order.id, { title: 'تم تغيير التيل', note: 'ركّبنا طقم جديد' });
-    const last = tracking.buildSnapshot(order.id).timeline.at(-1);
-    expect(last).toMatchObject({ title: 'تم تغيير التيل', note: 'ركّبنا طقم جديد' });
+  test('تحديث الفني بيظهر بعنوان وتفصيلة، وبيرفض الفاضي، وبيمنع التكرار بنفس المفتاح', () => {
+    tracking.addUpdate(order.id, { title: 'تم تغيير التيل', note: 'ركّبنا طقم جديد', idempotencyKey: 'upd_btn_001' });
+    tracking.addUpdate(order.id, { title: 'تم تغيير التيل', note: 'ركّبنا طقم جديد', idempotencyKey: 'upd_btn_001' });
+    const notes = tracking.buildSnapshot(order.id).timeline.filter((t) => t.title === 'تم تغيير التيل');
+    expect(notes).toHaveLength(1);
+    expect(notes[0]).toMatchObject({ title: 'تم تغيير التيل', note: 'ركّبنا طقم جديد' });
     expect(() => tracking.addUpdate(order.id, { title: '  ' })).toThrow('عنوان');
   });
 });
@@ -92,17 +103,104 @@ describe('الصور', () => {
 });
 
 describe('الرابط والنشر', () => {
-  test('الرمز بيتعمل مرة واحدة وبيفضل ثابت', () => {
+  test('الرمز بيتعمل مرة واحدة وبيفضل ثابت وبس يتخزن الـ hash بتاعه في القاعدة', () => {
+    const crypto = require('node:crypto');
     const a = tracking.getLink(order.id);
     const b = tracking.getLink(order.id);
     expect(a.token).toBe(b.token);
-    expect(a.token).toMatch(/^[A-Za-z0-9_-]{22}$/);
+    expect(a.token).toMatch(/^[A-Za-z0-9_-]{43}$/);
     expect(a.url).toBe(`https://fox.example.workers.dev/t/${a.token}`);
+
+    const row = db.prepare('SELECT tracking_token, tracking_token_hash, tracking_expires_at FROM work_orders WHERE id = ?').get(order.id);
+    expect(row.tracking_token).toBeNull();
+    expect(row.tracking_token_hash).toBe(crypto.createHash('sha256').update(a.token).digest('hex'));
+    expect(row.tracking_expires_at).toBeTruthy();
+
+    // Service returns only boolean has_tracking_link without leaking raw hash or encrypted vault blob
+    const svcOrder = workshop.getOrder(order.id);
+    expect(svcOrder.has_tracking_link).toBe(true);
+    expect(svcOrder.tracking_token_hash).toBeUndefined();
+    expect(svcOrder.tracking_token_enc).toBeUndefined();
   });
 
-  test('من غير خادم ترخيص مفيش رابط', () => {
-    licenseClock.getTimeEndpoint.mockReturnValueOnce(null);
-    expect(() => tracking.getLink(order.id)).toThrow('FOX_LICENSE_TIME_URL');
+  test('من غير خادم ترخيص بيرجع رابط HTTPS مشفر من السيرفر وباركود QR ويفتح صفحة محدثة لحظياً', async () => {
+    licenseClock.getTimeEndpoint.mockReturnValue(null);
+    try {
+      workshop.updateOrder(order.id, {
+        expected_delivery_at: '2026-12-08T16:30',
+        diagnosis: 'تآكل تيل الفرامل الأمامي\nرجة في الطارة عند 100 كم',
+      });
+
+      const link = await tracking.getLinkWithQr(order.id);
+      expect(link.cloudUrl).toBeNull();
+      expect(link.localhostUrl).toMatch(/^https:\/\/localhost:\d+\/t\/[A-Za-z0-9_-]{43}$/);
+      expect(link.lanUrl).toMatch(/^https:\/\/.+:\d+\/t\/[A-Za-z0-9_-]{43}$/);
+      expect(link.qrDataUrl).toMatch(/^data:image\/png;base64,/);
+
+      const base = new URL(link.localhostUrl).origin;
+      const pin = await tlsPin.fetchServerCertificate(base);
+      expect(pin.fingerprint256).toBe(localTrackingServer.getActiveCertFingerprint());
+
+      // Fetch HTML over pinned TLS
+      const htmlRes = await new Promise((resolve, reject) => {
+        https.get(link.localhostUrl, { ca: pin.pem, checkServerIdentity: () => undefined }, (res) => {
+          const chunks = [];
+          res.on('data', (c) => chunks.push(c));
+          res.on('end', () => resolve({ status: res.statusCode, headers: res.headers, text: Buffer.concat(chunks).toString('utf8') }));
+        }).on('error', reject);
+      });
+      expect(htmlRes.status).toBe(200);
+      expect(htmlRes.headers['strict-transport-security']).toContain('max-age=');
+      expect(htmlRes.text).toContain('ميعاد التسليم المتوقع');
+      expect(htmlRes.text).toContain('المبلغ المتفق عليه');
+      expect(htmlRes.text).toContain('الأعطال المكتشفة');
+      expect(htmlRes.text).toContain('تآكل تيل الفرامل الأمامي');
+
+      // JSON snapshot includes deterministic updated_at so 15s polling actually refreshes
+      const dataRes = await tlsPin.pinnedRequest(`${link.localhostUrl}/data`, { pin });
+      expect(dataRes.status).toBe(200);
+      const snap1 = await dataRes.json();
+      expect(snap1.updated_at).toMatch(/^[0-9a-f]{16}$/);
+      expect(snap1.order.expected_delivery_at).toBe('2026-12-08T16:30');
+      expect(snap1.order.diagnosis).toContain('رجة في الطارة');
+      expect(snap1.faults).toHaveLength(2);
+      expect(snap1.total).toBe(800);
+
+      // Updating diagnosis changes updated_at
+      workshop.updateOrder(order.id, { diagnosis: 'تآكل تيل الفرامل الأمامي\nتغيير فلتر الهواء' });
+      const snap2 = await (await tlsPin.pinnedRequest(`${link.localhostUrl}/data`, { pin })).json();
+      expect(snap2.updated_at).not.toBe(snap1.updated_at);
+
+      // Cross-origin decision POST is blocked (403)
+      const crossOriginRes = await tlsPin.pinnedRequest(`${link.localhostUrl}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: 'https://evil.example.com' },
+        body: JSON.stringify({ decision: 'approve' }),
+        pin,
+      });
+      expect(crossOriginRes.status).toBe(403);
+
+      // Same-origin decision POST over HTTPS moves awaiting_approval -> in_progress
+      workshop.setStatus(order.id, 'diagnosing');
+      workshop.setStatus(order.id, 'awaiting_approval');
+      const decRes = await tlsPin.pinnedRequest(`${link.localhostUrl}/decision`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', Origin: base },
+        body: JSON.stringify({ decision: 'approve' }),
+        pin,
+      });
+      expect(decRes.status).toBe(200);
+      expect(workshop.getOrder(order.id).status).toBe('in_progress');
+
+      // Unknown token returns 404
+      const missingRes = await tlsPin.pinnedRequest(
+        `${link.localhostUrl.replace(link.token, 'unknown_token_1234567890')}/data`,
+        { pin }
+      );
+      expect(missingRes.status).toBe(404);
+    } finally {
+      licenseClock.getTimeEndpoint.mockReturnValue('https://fox.example.workers.dev/api/license/time');
+    }
   });
 
   test('بيبعت اللقطة مرة واحدة وميعيدهاش إلا لو اتغيّرت', async () => {
@@ -144,15 +242,21 @@ describe('revoking the link', () => {
     await tracking.revokeLink(order.id);
     expect(fetchMock.mock.calls[0][0]).toBe(`https://fox.example.workers.dev/api/track/${token}`);
     expect(fetchMock.mock.calls[0][1].method).toBe('DELETE');
-    expect(db.prepare('SELECT tracking_token FROM work_orders WHERE id = ?').get(order.id).tracking_token).toBeNull();
+    expect(db.prepare('SELECT tracking_token, tracking_token_hash FROM work_orders WHERE id = ?').get(order.id)).toEqual({
+      tracking_token: null,
+      tracking_token_hash: null,
+    });
     expect(tracking.getLink(order.id).token).not.toBe(token);
   });
 
   test('keeps the link if the server cannot be reached, so it can be retried', async () => {
+    const crypto = require('node:crypto');
     const { token } = tracking.getLink(order.id);
     jest.spyOn(global, 'fetch').mockRejectedValue(new Error('offline'));
     await expect(tracking.revokeLink(order.id)).rejects.toThrow('تعذر الوصول');
-    expect(db.prepare('SELECT tracking_token FROM work_orders WHERE id = ?').get(order.id).tracking_token).toBe(token);
+    const row = db.prepare('SELECT tracking_token, tracking_token_hash FROM work_orders WHERE id = ?').get(order.id);
+    expect(row.tracking_token).toBeNull();
+    expect(row.tracking_token_hash).toBe(crypto.createHash('sha256').update(token).digest('hex'));
   });
 
   test('an order with no link has nothing to revoke', async () => {
@@ -196,5 +300,160 @@ describe('the customer answers the quote on the page', () => {
     const fetchMock = global.fetch;
     expect(await tracking.applyDecision(order.id)).toBeNull();
     expect(fetchMock).not.toHaveBeenCalled();
+  });
+});
+
+describe('free Tunnel & Cloud endpoint configuration', () => {
+  afterEach(() => {
+    tracking.setTrackingEndpoints({ publicUrl: '', cloudUrl: '' });
+    licenseClock.getTimeEndpoint.mockReturnValue('https://fox.example.workers.dev/api/license/time');
+  });
+
+  test('rejects insecure http:// URLs and accepts https:// origins', () => {
+    expect(() => tracking.setTrackingEndpoints({ publicUrl: 'http://my-shop.trycloudflare.com' })).toThrow('https://');
+    expect(() => tracking.setTrackingEndpoints({ cloudUrl: 'http://fox-api.onrender.com' })).toThrow('https://');
+
+    const saved = tracking.setTrackingEndpoints({
+      publicUrl: 'https://my-shop.trycloudflare.com/some/path',
+      cloudUrl: 'https://fox-api.onrender.com/',
+    });
+    expect(saved).toEqual({
+      publicUrl: 'https://my-shop.trycloudflare.com',
+      cloudUrl: 'https://fox-api.onrender.com',
+      postDeliveryDays: 3,
+    });
+  });
+
+  test('prioritizes Cloud API -> Cloudflare Tunnel -> LAN and skips localhost when Tunnel/Cloud is set', () => {
+    licenseClock.getTimeEndpoint.mockReturnValue(null);
+
+    tracking.setTrackingEndpoints({ publicUrl: 'https://garage-demo.trycloudflare.com', cloudUrl: '' });
+    const tunnelLink = tracking.getLink(order.id);
+    expect(tunnelLink.mode).toBe('tunnel');
+    expect(tunnelLink.tunnelUrl).toBe(`https://garage-demo.trycloudflare.com/t/${tunnelLink.token}`);
+    expect(tunnelLink.url).toBe(tunnelLink.tunnelUrl);
+
+    tracking.setTrackingEndpoints({ cloudUrl: 'https://garage-api.onrender.com' });
+    const cloudLink = tracking.getLink(order.id);
+    expect(cloudLink.mode).toBe('cloud');
+    expect(cloudLink.cloudUrl).toBe(`https://garage-api.onrender.com/t/${cloudLink.token}`);
+    expect(cloudLink.url).toBe(cloudLink.cloudUrl);
+  });
+});
+
+describe('link expiration, post-delivery tightening, strict allowlist, and SSE live push', () => {
+  afterEach(() => {
+    resetTrackingRateLimits();
+    tracking.setTrackingEndpoints({ postDeliveryDays: 3 });
+  });
+
+  test('rejects expired links with 410 Gone and shortens expiry automatically after delivery/cancellation', async () => {
+    tracking.setTrackingEndpoints({ postDeliveryDays: 2 });
+    const { token } = await tracking.getLinkWithQr(order.id);
+    const { localhostUrl } = localTrackingServer.getLocalUrls(token);
+    const pin = await tlsPin.fetchServerCertificate(new URL(localhostUrl).origin);
+
+    // Manually set custom expiry within 10 days -> stays valid
+    const ext = tracking.setTrackingExpiry(order.id, 10);
+    expect(Date.parse(ext.expiresAt)).toBeGreaterThan(Date.now() + 8 * 86_400_000);
+
+    // Closing the order automatically tightens expiry to postDeliveryDays (2 days)
+    workshop.setStatus(order.id, 'cancelled');
+    const row = db.prepare('SELECT tracking_expires_at FROM work_orders WHERE id = ?').get(order.id);
+    expect(Date.parse(row.tracking_expires_at)).toBeLessThanOrEqual(Date.now() + 2 * 86_400_000 + 5000);
+
+    // Once expires_at passes, local HTTPS server returns 410 Gone
+    db.prepare('UPDATE work_orders SET tracking_expires_at = ? WHERE id = ?').run('2020-01-01T00:00:00.000Z', order.id);
+    const expiredRes = await tlsPin.pinnedRequest(`${localhostUrl}/data`, { pin });
+    expect(expiredRes.status).toBe(410);
+    expect((await expiredRes.json()).expired).toBe(true);
+  });
+
+  test('strict allowlist excludes purchase costs, profit margins, VIN, and internal notes even from parts lines', async () => {
+    db.prepare("INSERT OR IGNORE INTO products (id, name) VALUES (9901, 'فلتر زيت أصلي')").run();
+    db.prepare("INSERT OR IGNORE INTO product_variants (id, product_id, sku, purchase_price, selling_price, stock_quantity) VALUES (9901, 9901, 'SKU-9901', 120, 250, 5)").run();
+    db.prepare("UPDATE vehicles SET vin = 'SECRET-VIN-12345', notes = 'ملاحظة داخلية سرية جدا' WHERE id = ?").run(global.vehicle.id);
+    workshop.addLine(order.id, { kind: 'part', variant_id: 9901, quantity: 1 });
+
+    const snap = tracking.buildSnapshot(order.id);
+    const json = JSON.stringify(snap);
+    expect(json).not.toContain('120');
+    expect(json).not.toContain('SECRET-VIN-12345');
+    expect(json).not.toContain('ملاحظة داخلية سرية جدا');
+    expect(json).not.toMatch(/unit_cost|purchase_price|cost_price|profit|margin/i);
+    expect(snap.lines.find((l) => l.description.includes('فلتر زيت'))).toEqual({
+      description: 'فلتر زيت أصلي',
+      quantity: 1,
+      total: 250,
+      done: false,
+    });
+  });
+
+  test('pushes status updates immediately over SSE (/t/:token/stream) when the technician updates the order', async () => {
+    const { token } = await tracking.getLinkWithQr(order.id);
+    const pin = localTrackingServer.getActiveCertFingerprint();
+    const { localhostUrl } = localTrackingServer.getLocalUrls(token);
+    const parsed = new URL(`${localhostUrl}/stream`);
+
+    const received = await new Promise((resolve, reject) => {
+      const req = https.request({
+        hostname: '127.0.0.1',
+        port: parsed.port,
+        path: parsed.pathname,
+        method: 'GET',
+        ca: undefined,
+        rejectUnauthorized: false,
+      }, (res) => {
+        expect(res.statusCode).toBe(200);
+        let buf = '';
+        res.on('data', (chunk) => {
+          buf += chunk.toString('utf8');
+          if (buf.includes('event: update')) {
+            req.destroy();
+            resolve(buf);
+          }
+        });
+        setTimeout(() => workshop.setStatus(order.id, 'diagnosing'), 60);
+      });
+      req.on('error', (err) => {
+        if (err.code !== 'ECONNRESET') reject(err);
+      });
+      req.end();
+    });
+
+    expect(pin).toBeTruthy();
+    expect(received).toContain('event: update');
+    expect(received).toContain('"status":"diagnosing"');
+  });
+
+  test('enforces brute-force rate limit (429), has zero dangerouslySetInnerHTML in React, and isolates .env/DB passwords from desktop bundle', async () => {
+    const fs = require('node:fs');
+    const path = require('node:path');
+    const root = path.resolve(__dirname, '../..');
+
+    // 1) Local tracking server locks out token enumeration (429 after >15 misses)
+    const { token } = await tracking.getLinkWithQr(order.id);
+    const { localhostUrl } = localTrackingServer.getLocalUrls(token);
+    const origin = new URL(localhostUrl).origin;
+    const pin = await tlsPin.fetchServerCertificate(origin);
+    let lastStatus = 0;
+    for (let i = 0; i < 17; i += 1) {
+      const r = await tlsPin.pinnedRequest(`${origin}/t/guess_${i}_invalid`, { pin });
+      lastStatus = r.status;
+    }
+    expect(lastStatus).toBe(429);
+
+    // 2) Zero dangerouslySetInnerHTML across React components
+    const walkJs = (dir) => fs.readdirSync(dir, { withFileTypes: true }).flatMap((ent) => {
+      const full = path.join(dir, ent.name);
+      return ent.isDirectory() ? walkJs(full) : /\.(js|jsx)$/.test(ent.name) ? [full] : [];
+    });
+    const dangerousMatches = walkJs(path.join(root, 'src')).filter((f) => fs.readFileSync(f, 'utf8').includes('dangerouslySetInnerHTML'));
+    expect(dangerousMatches).toEqual([]);
+
+    // 3) .gitignore ignores .env* and package.json excludes server DB files / .env from desktop bundle
+    expect(fs.readFileSync(path.join(root, '.gitignore'), 'utf8')).toMatch(/^\.env\*/m);
+    const pkg = JSON.parse(fs.readFileSync(path.join(root, 'package.json'), 'utf8'));
+    expect(pkg.build.files).toEqual(expect.arrayContaining(['!**/.env*', '!central-server.js', '!license-server/**']));
   });
 });

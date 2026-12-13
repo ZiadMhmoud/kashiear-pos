@@ -95,9 +95,12 @@ function readStoredConfig() {
       warehouseId: Number.isSafeInteger(config.warehouseId) ? config.warehouseId : null,
       certFingerprint: pinned ? config.certFingerprint : null,
       certPem: pinned ? config.certPem : null,
+      trustMode: pinned ? 'pin' : (config.trustMode === 'ca' ? 'ca' : 'legacy'),
     };
   } catch (error) {
-    if (error.code === 'ENOENT') return { baseUrl: '', warehouseId: null, certFingerprint: null, certPem: null };
+    if (error.code === 'ENOENT') {
+      return { baseUrl: '', warehouseId: null, certFingerprint: null, certPem: null, trustMode: 'pin' };
+    }
     throw new Error(`تعذر قراءة إعداد الخادم المركزي: ${error.message}`);
   }
 }
@@ -157,12 +160,19 @@ async function configure(value) {
   }
 
   let pin = { fingerprint256: null, pem: null };
+  let trustMode = 'pin';
   if (baseUrl) {
-    const confirmed = tlsPin.normalizeFingerprint(value?.fingerprint256);
-    if (!confirmed) throw new Error('يجب تأكيد بصمة شهادة الخادم قبل الربط');
-    pin = await tlsPin.fetchServerCertificate(baseUrl);
-    if (pin.fingerprint256 !== confirmed) {
-      throw new Error('بصمة الخادم الحالية لا تطابق البصمة التي أكدتها. لا تربط الجهاز وتحقق من الشبكة');
+    if (typeof value === 'object' && value?.trustMode === 'ca' && !value?.fingerprint256) {
+      configureSystemCertificateTrust();
+      await tlsPin.probeCaTrustedServer(baseUrl);
+      trustMode = 'ca';
+    } else {
+      const confirmed = tlsPin.normalizeFingerprint(value?.fingerprint256);
+      if (!confirmed) throw new Error('يجب تأكيد بصمة شهادة الخادم قبل الربط');
+      pin = await tlsPin.fetchServerCertificate(baseUrl);
+      if (pin.fingerprint256 !== confirmed) {
+        throw new Error('بصمة الخادم الحالية لا تطابق البصمة التي أكدتها. لا تربط الجهاز وتحقق من الشبكة');
+      }
     }
   }
 
@@ -171,21 +181,40 @@ async function configure(value) {
     warehouseId: baseUrl ? Number(warehouseId) || null : null,
     certFingerprint: pin.fingerprint256,
     certPem: pin.pem,
+    trustMode: baseUrl ? trustMode : 'pin',
   };
   writeStoredConfig(config);
 
-  if (baseUrl) {
-    lanEventSubscriber.start(baseUrl);
-  } else {
-    lanEventSubscriber.stop();
-  }
-
-  if (baseUrl !== oldConfig.baseUrl || pin.fingerprint256 !== oldConfig.certFingerprint) {
+  if (baseUrl !== oldConfig.baseUrl
+    || pin.fingerprint256 !== oldConfig.certFingerprint
+    || trustMode !== oldConfig.trustMode) {
+    tlsPin.clearPinnedAgents?.();
     accessToken = null;
     cachedSession = null;
     clearCourtsCache();
   }
+  syncRealtimeSubscriber();
   return { ...getConfig(), enabled: Boolean(baseUrl) };
+}
+
+function syncRealtimeSubscriber() {
+  try {
+    const { baseUrl, certFingerprint, certPem } = readStoredConfig();
+    if (!baseUrl || !accessToken) {
+      lanEventSubscriber.stop();
+      return;
+    }
+    const pin = certPem && certFingerprint
+      ? { fingerprint256: certFingerprint, pem: certPem }
+      : null;
+    lanEventSubscriber.start(baseUrl, {
+      token: accessToken,
+      pin,
+      deviceId: getDeviceId(),
+    });
+  } catch {
+    lanEventSubscriber.stop();
+  }
 }
 
 /** Fingerprint of the certificate a server presents now, for the user to compare. */
@@ -219,6 +248,7 @@ async function request(method, route, body) {
   if (accessToken) headers.Authorization = `Bearer ${accessToken}`;
   if (warehouseId) headers['X-Branch-Warehouse-Id'] = String(warehouseId);
   headers['X-Device-Id'] = getDeviceId();
+  headers['X-App-Version'] = require('electron').app?.getVersion?.() || '';
   const payload = body === undefined ? undefined : JSON.stringify(body);
 
   let response;
@@ -248,6 +278,13 @@ async function request(method, route, body) {
   const responseBody = await response.json().catch(() => ({}));
   if (!response.ok) {
     if (response.status === 401) accessToken = null;
+    if (response.status === 426) {
+      // The server needs a newer app: start the update now instead of failing silently.
+      require('../updater').markUpdateRequired(responseBody.error);
+      const error = new Error(responseBody.error || 'يجب تحديث التطبيق للمتابعة');
+      error.code = 'APP_UPDATE_REQUIRED';
+      throw error;
+    }
     if (response.status === 429 || response.status === 503) {
       const isBusy = response.status === 503;
       const error = new Error(responseBody.error || (isBusy
@@ -273,6 +310,7 @@ async function login(credentials) {
   clearCourtsCache();
   accessToken = result.token;
   cachedSession = result.user;
+  syncRealtimeSubscriber();
   const currentConfig = getConfig();
   if (!currentConfig.warehouseId && result.defaultWarehouseId) {
     try {
@@ -288,6 +326,7 @@ async function getSession() {
   if (!result.user) {
     accessToken = null;
     cachedSession = null;
+    syncRealtimeSubscriber();
   } else {
     cachedSession = result.user;
     const currentConfig = getConfig();
@@ -320,12 +359,16 @@ async function refreshSession() {
   }
   accessToken = result.token;
   cachedSession = result.user;
+  syncRealtimeSubscriber();
   return result;
 }
 
 async function updateProfile(profile) {
   const result = await request('POST', '/api/auth/profile', profile);
-  if (result.token) accessToken = result.token;
+  if (result.token) {
+    accessToken = result.token;
+    syncRealtimeSubscriber();
+  }
   if (result.user) cachedSession = result.user;
   return result;
 }
@@ -345,6 +388,7 @@ async function changePassword(password) {
   if (!result.token) throw new Error('لم يستلم الجهاز جلسة محدثة من الخادم المركزي');
   accessToken = result.token;
   cachedSession = result.user || cachedSession;
+  syncRealtimeSubscriber();
   return result;
 }
 
@@ -355,13 +399,20 @@ async function logout() {
     accessToken = null;
     cachedSession = null;
     clearCourtsCache();
+    syncRealtimeSubscriber();
   }
   return true;
 }
 
 async function testConnection(value) {
-  const baseUrl = validateBaseUrl(value);
+  const rawBaseUrl = typeof value === 'object' && value !== null ? value.baseUrl : value;
+  const baseUrl = validateBaseUrl(rawBaseUrl);
   if (!baseUrl) throw new Error('أدخل عنوان الخادم المركزي أولاً');
+  if (typeof value === 'object' && value?.trustMode === 'ca') {
+    configureSystemCertificateTrust();
+    const { serverInfo, trustedByCa } = await tlsPin.probeCaTrustedServer(baseUrl);
+    return { ...serverInfo, trustedByCa };
+  }
   const { serverInfo, fingerprint256 } = await tlsPin.probeServer(baseUrl);
   return { ...serverInfo, fingerprint256 };
 }
@@ -441,14 +492,6 @@ async function syncQueuedReviews(tenantId, userId) {
     error: lastError?.message || null,
   };
 }
-
-// Auto-start real-time subscriber if central server is already configured and paired
-try {
-  const initConfig = readStoredConfig();
-  if (initConfig.baseUrl && initConfig.certFingerprint) {
-    lanEventSubscriber.start(initConfig.baseUrl);
-  }
-} catch {}
 
 module.exports = {
   getConfig,

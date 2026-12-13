@@ -26,10 +26,13 @@ function isEnabled() {
 }
 
 // Windows user names show up in file paths; they are not needed to fix a bug.
+const { redact } = require('./logger.service');
+
 function scrub(text, max) {
   let value = String(text ?? '');
   const home = os.homedir();
   if (home) value = value.split(home).join('~');
+  value = redact(value);
   return value.slice(0, max);
 }
 

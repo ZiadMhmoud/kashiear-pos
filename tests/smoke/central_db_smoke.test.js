@@ -71,4 +71,42 @@ describe('central PostgreSQL database smoke tests', () => {
 
     await expect(dbPool.ensureDatabaseReady()).rejects.toThrow(/PGHOST|PGDATABASE|PGUSER|PGPASSWORD/i);
   });
+
+  test('production policy blocks superuser postgres and empty/default passwords', () => {
+    const dbPool = loadDbPool({ primaryOk: true, replicaOk: true });
+
+    expect(() => dbPool.assertProductionDatabasePolicy({
+      NODE_ENV: 'production',
+      PGUSER: 'postgres',
+      PGPASSWORD: 'strong-random-password-123',
+      PGHOST: 'localhost',
+    })).toThrow(/Superuser|postgres/i);
+
+    expect(() => dbPool.assertProductionDatabasePolicy({
+      NODE_ENV: 'production',
+      PGUSER: 'foxcloud_app',
+      PGPASSWORD: '',
+      PGHOST: 'localhost',
+    })).toThrow(/PGPASSWORD/i);
+
+    expect(() => dbPool.assertProductionDatabasePolicy({
+      NODE_ENV: 'production',
+      PGUSER: 'foxcloud_app',
+      PGPASSWORD: 'strong-random-password-123',
+      PGHOST: 'localhost',
+    })).not.toThrow();
+  });
+
+  test('resolveSslConfig enforces TLS on remote hosts in production and blocks PGSSLMODE=disable', () => {
+    const dbPool = loadDbPool({ primaryOk: true, replicaOk: true });
+
+    expect(dbPool.resolveSslConfig('localhost', { NODE_ENV: 'production' })).toBe(false);
+    expect(dbPool.resolveSslConfig('db.internal.example.com', { NODE_ENV: 'production' })).toEqual({
+      rejectUnauthorized: true,
+    });
+    expect(() => dbPool.resolveSslConfig('db.internal.example.com', {
+      NODE_ENV: 'production',
+      PGSSLMODE: 'disable',
+    })).toThrow(/TLS/i);
+  });
 });

@@ -17,6 +17,7 @@ jest.mock('../../electron/security/tlsPin', () => ({
   ...jest.requireActual('../../electron/security/tlsPin'),
   fetchServerCertificate: jest.fn(),
   probeServer: jest.fn(),
+  probeCaTrustedServer: jest.fn(),
   pinnedRequest: jest.fn(),
 }));
 
@@ -37,6 +38,7 @@ describe('centralClient.service', () => {
     configureSystemCertificateTrust.mockClear();
     tlsPin.fetchServerCertificate.mockReset();
     tlsPin.probeServer.mockReset();
+    tlsPin.probeCaTrustedServer.mockReset();
     tlsPin.pinnedRequest.mockReset();
     await centralClient.configure('');
   });
@@ -267,5 +269,25 @@ describe('centralClient.service', () => {
     await expect(centralClient.invoke({ method: 'POST', route: '/api/sales/create', body: {} }))
       .rejects.toThrow('تعذر الاتصال بالخادم المركزي');
     expect(global.fetch).toHaveBeenCalledTimes(2);
+  });
+
+  test('supports CA-trusted online servers without requiring a pinned leaf fingerprint', async () => {
+    tlsPin.probeCaTrustedServer.mockResolvedValue({ serverInfo: { status: 'online' }, trustedByCa: true });
+
+    await expect(centralClient.testConnection({ baseUrl: 'https://api.example.com', trustMode: 'ca' }))
+      .resolves.toEqual({ status: 'online', trustedByCa: true });
+
+    await expect(centralClient.configure({ baseUrl: 'https://api.example.com/', trustMode: 'ca' }))
+      .resolves.toEqual({
+        baseUrl: 'https://api.example.com',
+        warehouseId: null,
+        certFingerprint: null,
+        pinned: false,
+        enabled: true,
+      });
+
+    expect(configureSystemCertificateTrust).toHaveBeenCalled();
+    expect(tlsPin.probeCaTrustedServer).toHaveBeenCalledWith('https://api.example.com');
+    expect(tlsPin.fetchServerCertificate).not.toHaveBeenCalled();
   });
 });

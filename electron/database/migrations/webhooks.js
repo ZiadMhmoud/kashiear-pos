@@ -12,6 +12,8 @@ function ensureWebhooks(dbInstance) {
       last_status INTEGER,
       last_error TEXT,
       last_delivery_at DATETIME,
+      consecutive_failures INTEGER NOT NULL DEFAULT 0,
+      disabled_reason TEXT,
       created_at DATETIME DEFAULT CURRENT_TIMESTAMP
     );
     -- Deliveries that failed for a reason worth retrying (no connection, timeout, 5xx, 429), sent again by retryPending.
@@ -25,6 +27,13 @@ function ensureWebhooks(dbInstance) {
     );
     CREATE INDEX IF NOT EXISTS idx_webhook_outbox_next ON webhook_outbox(next_at);
   `);
+  // ALTER on an existing table: the CREATE above is skipped once columns already exist, so add them separately.
+  for (const [col, ddl] of [
+    ['consecutive_failures', 'INTEGER NOT NULL DEFAULT 0'],
+    ['disabled_reason', 'TEXT'],
+  ]) {
+    try { dbInstance.exec(`ALTER TABLE webhooks ADD COLUMN ${col} ${ddl}`); } catch { /* already there */ }
+  }
 }
 
 module.exports = { ensureWebhooks };

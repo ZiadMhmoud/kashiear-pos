@@ -31,6 +31,8 @@ const { getRegisteredHandler, getRateLimitedAction } = require('../handlers/safe
 const { getPermissionForChannel } = require('../security/permissions');
 const { applyCorsPolicy } = require('../security/corsPolicy');
 const { verifyCsrfRequest, generateCsrfToken } = require('../security/csrfProtection');
+const { parseWithZod, loginBodySchema } = require('../validators/zod');
+const { parseJsonBody, sendCompressedJSON } = require('../utils/httpCompression');
 const {
   checkActionRateLimit,
   checkRequestActionRateLimit,
@@ -174,43 +176,17 @@ function getLocalIpAddresses() {
 }
 
 /**
- * Helper to send JSON responses with CORS headers for local LAN clients
+ * Helper to send compact/gzipped JSON responses for local LAN clients
  */
 function sendJSON(res, statusCode, data) {
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
-  });
-  res.end(JSON.stringify(data));
+  sendCompressedJSON(res, statusCode, data);
 }
 
 /**
- * Parse incoming JSON request body
+ * Parse incoming JSON request body (supports gzip/deflate, max 10MB)
  */
 function parseBody(req) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let size = 0;
-    req.on('data', (chunk) => {
-      size += chunk.length;
-      // Huge payloads (> 10MB): drop the connection, otherwise the rest keeps filling memory.
-      if (size > 10 * 1024 * 1024) {
-        req.destroy();
-        return reject(new Error('Payload too large'));
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      // Join bytes first: an Arabic letter split across two chunks would turn into garbage if decoded per chunk.
-      const body = Buffer.concat(chunks).toString('utf8');
-      if (!body) return resolve({});
-      try {
-        resolve(JSON.parse(body));
-      } catch {
-        reject(new Error('Invalid JSON format'));
-      }
-    });
-    req.on('error', reject);
-  });
+  return parseJsonBody(req, 10 * 1024 * 1024);
 }
 
 /**
@@ -244,10 +220,15 @@ async function handleApiRequest(req, res) {
   res.once('finish', releaseSlot);
   res.once('close', releaseSlot);
 
-  const parsedUrl = new URL(req.url, 'http://localhost');
+  const parsedUrl = new URL(req.url, 'https://localhost');
   const pathname = parsedUrl.pathname || '';
   const method = req.method.toUpperCase();
   const query = Object.fromEntries(parsedUrl.searchParams.entries());
+
+  // Customer car tracking public portal (/t/<token>), gated by 128-bit token + rate limit over HTTPS.
+  if (pathname.startsWith('/t/')) {
+    return require('./localTrackingServer.service').handleRequest(req, res);
+  }
 
   if (!applyCorsPolicy(req, res)) {
     return sendJSON(res, 403, { error: 'هذا المصدر غير مسموح له بالاتصال بالخادم' });
@@ -300,12 +281,23 @@ async function handleApiRequest(req, res) {
     // Authentication
     // -------------------------------------------------------------
     if (pathname === '/api/auth/login' && method === 'POST') {
-      const body = await parseBody(req);
+      const { username, password } = parseWithZod(loginBodySchema, await parseBody(req));
+      const normalizedUser = String(username || '').trim().toLowerCase();
+      if (normalizedUser) {
+        const accountLimit = await checkActionRateLimit(`account:${normalizedUser}`, 'POST /api/auth/login');
+        if (!accountLimit.allowed) {
+          res.setHeader('Retry-After', String(Math.max(1, Math.ceil(accountLimit.retryAfterMs / 1000))));
+          return sendJSON(res, 429, {
+            error: 'تم إيقاف تسجيل الدخول لهذا الحساب مؤقتًا بسبب كثرة المحاولات',
+            retryAfterMs: accountLimit.retryAfterMs,
+          });
+        }
+      }
       // The terminal keeps its token; it is never stored under a caller key here,
       // so no other client can reach this session by naming that key.
       // Each terminal sends its own id, so one account cannot be open on two terminals at once.
       const deviceId = String(req.headers['x-device-id'] || '').slice(0, 64) || null;
-      const result = authService.login(body.username, body.password, 'lan-api', { remember: false, deviceId });
+      const result = authService.login(username, password, 'lan-api', { remember: false, deviceId });
       let defaultWarehouseId = null;
       try {
         defaultWarehouseId = inventoryRepo.getDefaultWarehouseId();
@@ -660,7 +652,23 @@ async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/inventory/warehouses' && method === 'GET') {
-      const branchId = query.branchId == null ? null : Number(query.branchId);
+      let branchId = query.branchId == null ? null : Number(query.branchId);
+      if (query.branchId != null && (!Number.isSafeInteger(branchId) || branchId <= 0)) {
+        return sendJSON(res, 400, { error: 'معرف الفرع غير صالح' });
+      }
+      if (requestSession.role !== 'admin') {
+        const ownBranch = requestSession.branchId
+          ?? (inventoryRepo.getBranches().filter((b) => b.is_active).length <= 1 ? null : -1);
+        if (branchId != null && ownBranch != null && branchId !== ownBranch) {
+          return sendJSON(res, 403, { error: 'لا يمكنك عرض مخازن فرع آخر' });
+        }
+        if (ownBranch === -1) {
+          return sendJSON(res, 403, { error: 'المستخدم غير مخصص لفرع محدد' });
+        }
+        if (branchId == null && ownBranch != null) {
+          branchId = ownBranch;
+        }
+      }
       return sendJSON(res, 200, inventoryService.getWarehouses(branchId));
     }
 
@@ -676,16 +684,48 @@ async function handleApiRequest(req, res) {
     }
 
     if (pathname === '/api/inventory/stock' && method === 'GET') {
+      let warehouseId = query.warehouseId == null ? null : Number(query.warehouseId);
+      if (query.warehouseId != null && (!Number.isSafeInteger(warehouseId) || warehouseId <= 0)) {
+        return sendJSON(res, 400, { error: 'معرف المخزن غير صالح' });
+      }
+      if (requestSession.role !== 'admin') {
+        if (warehouseId != null) {
+          const targetWh = inventoryRepo.getWarehouses().find((item) => item.id === warehouseId && item.is_active && item.branch_active);
+          const ownBranch = requestSession.branchId
+            ?? (inventoryRepo.getBranches().filter((b) => b.is_active).length <= 1 ? targetWh?.branch_id : null);
+          if (!targetWh || (ownBranch != null && targetWh.branch_id !== ownBranch)) {
+            return sendJSON(res, 403, { error: 'لا يمكنك عرض مخزون فرع آخر' });
+          }
+        } else if (requestSession.warehouseId != null) {
+          warehouseId = requestSession.warehouseId;
+        }
+      }
       return sendJSON(res, 200, inventoryService.getStock({
-        warehouseId: query.warehouseId == null ? null : Number(query.warehouseId),
+        warehouseId,
         lowStockOnly: query.lowStockOnly === 'true',
         search: query.search || '',
       }));
     }
 
     if (pathname === '/api/inventory/movements' && method === 'GET') {
+      let warehouseId = query.warehouseId == null ? null : Number(query.warehouseId);
+      if (query.warehouseId != null && (!Number.isSafeInteger(warehouseId) || warehouseId <= 0)) {
+        return sendJSON(res, 400, { error: 'معرف المخزن غير صالح' });
+      }
+      if (requestSession.role !== 'admin') {
+        if (warehouseId != null) {
+          const targetWh = inventoryRepo.getWarehouses().find((item) => item.id === warehouseId && item.is_active && item.branch_active);
+          const ownBranch = requestSession.branchId
+            ?? (inventoryRepo.getBranches().filter((b) => b.is_active).length <= 1 ? targetWh?.branch_id : null);
+          if (!targetWh || (ownBranch != null && targetWh.branch_id !== ownBranch)) {
+            return sendJSON(res, 403, { error: 'لا يمكنك عرض حركات مخزون فرع آخر' });
+          }
+        } else if (requestSession.warehouseId != null) {
+          warehouseId = requestSession.warehouseId;
+        }
+      }
       return sendJSON(res, 200, inventoryService.getMovementHistory({
-        warehouseId: query.warehouseId == null ? null : Number(query.warehouseId),
+        warehouseId,
         variantId: query.variantId == null ? null : Number(query.variantId),
         limit: query.limit == null ? undefined : Number(query.limit),
       }));
@@ -875,6 +915,9 @@ function startServer(port = 5000) {
       { key: sslCreds.key, cert: sslCreds.cert },
       handleApiRequest,
     );
+    // Align server idle keep-alive window with client pooling (keepAliveMsecs = 30s)
+    httpsServer.keepAliveTimeout = 60_000;
+    httpsServer.headersTimeout = 61_000;
     const server = httpsServer;
 
     try {
@@ -907,7 +950,9 @@ function startServer(port = 5000) {
     certificatePath = sslCreds.certPath;
     certificateFingerprint = sslCreds.fingerprint256;
     startDiscoveryBeacon(httpsPort, certificateFingerprint);
-    lanEventBroadcaster.attach(httpsServer, '/ws');
+    lanEventBroadcaster.attach(httpsServer, '/ws', {
+      authenticate: (req) => authenticateRequest(req),
+    });
     logInfo(`[LAN HTTPS] ✅ :${httpsPort} — ready (TLS)`);
     return {
       success: true,
@@ -933,6 +978,7 @@ function stopServer() {
   if (!server) return Promise.resolve({ success: true, notRunning: true });
 
   return new Promise((resolve, reject) => {
+    server.closeIdleConnections?.();
     server.close((err) => {
       if (err) {
         logError('LANServerStop', err);

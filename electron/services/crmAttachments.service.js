@@ -3,8 +3,17 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { app, shell } = require('electron');
 const crmRepo = require('../repositories/crmAdvanced.repository');
+const { getDbKeyHex } = require('../security/dbKey');
+const {
+  encryptBuffer,
+  decryptBuffer,
+  isEncryptedBuffer,
+  isEncryptedFile,
+} = require('../security/fileEncryption');
+const { createPrivateCopy } = require('../security/privateTempFiles');
 
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
+const OPEN_COPY_LIFETIME_MS = 2 * 60 * 1000;
 const MIME_TYPES = {
   '.csv': 'text/csv',
   '.docx': 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
@@ -21,6 +30,61 @@ function getStorageDirectory() {
   return path.resolve(app.getPath('userData'), 'crm-attachments');
 }
 
+function getAttachmentKey() {
+  const keyHex = getDbKeyHex(app.getPath('userData'));
+  if (!keyHex) throw new Error('مفتاح تشفير مرفقات CRM غير متاح');
+  return Buffer.from(crypto.hkdfSync(
+    'sha256',
+    Buffer.from(keyHex, 'hex'),
+    Buffer.from('foxcloud-file-encryption-v1'),
+    Buffer.from('crm-attachments'),
+    32
+  ));
+}
+
+function migratePlaintextAttachments() {
+  const root = getStorageDirectory();
+  if (!fs.existsSync(root)) return 0;
+  const rootStat = fs.lstatSync(root);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new Error('مجلد مرفقات CRM غير صالح');
+  }
+
+  const key = getAttachmentKey();
+  let migrated = 0;
+  for (const entry of fs.readdirSync(root, { withFileTypes: true })) {
+    const filePath = path.join(root, entry.name);
+    if (entry.isSymbolicLink()) throw new Error('مجلد مرفقات CRM يحتوي على رابط رمزي غير مسموح');
+    if (!entry.isFile()) continue;
+    const stat = fs.statSync(filePath);
+    if (stat.size > MAX_FILE_SIZE + 32) {
+      throw new Error('حجم ملف مرفق CRM يتجاوز الحد المسموح به');
+    }
+    if (isEncryptedFile(filePath)) continue;
+    const raw = fs.readFileSync(filePath);
+    if (isEncryptedBuffer(raw)) continue;
+
+    const tempPath = `${filePath}.${crypto.randomUUID()}.tmp`;
+    const previousPath = `${filePath}.${crypto.randomUUID()}.plain`;
+    try {
+      fs.writeFileSync(tempPath, encryptBuffer(raw, key), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(filePath, previousPath);
+      try {
+        fs.renameSync(tempPath, filePath);
+      } catch (error) {
+        fs.renameSync(previousPath, filePath);
+        throw error;
+      }
+      fs.unlinkSync(previousPath);
+    } catch (error) {
+      fs.rmSync(tempPath, { force: true });
+      throw error;
+    }
+    migrated += 1;
+  }
+  return migrated;
+}
+
 function ensureSafeStoredPath(filePath) {
   const root = getStorageDirectory();
   const absolutePath = path.resolve(filePath);
@@ -28,7 +92,13 @@ function ensureSafeStoredPath(filePath) {
   if (!relativePath || relativePath.startsWith('..') || path.isAbsolute(relativePath)) {
     throw new Error('مسار المرفق غير صالح');
   }
-  return absolutePath;
+  if (!fs.existsSync(absolutePath)) return absolutePath;
+  const realPath = fs.realpathSync(absolutePath);
+  const realRelativePath = path.relative(fs.realpathSync(root), realPath);
+  if (!realRelativePath || realRelativePath.startsWith('..') || path.isAbsolute(realRelativePath)) {
+    throw new Error('مسار المرفق غير صالح');
+  }
+  return realPath;
 }
 
 // The extension is only a name: check the first bytes really match it.
@@ -76,10 +146,22 @@ function addAttachment(recordType, recordId, sourcePath, userId) {
     throw new Error('محتوى الملف لا يطابق نوعه');
   }
 
+  migratePlaintextAttachments();
   const storageDirectory = getStorageDirectory();
-  fs.mkdirSync(storageDirectory, { recursive: true });
+  fs.mkdirSync(storageDirectory, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') fs.chmodSync(storageDirectory, 0o700);
+  if (process.env.NODE_ENV !== 'test') {
+    if (!require('../security/dataLock').lockPathToOwner(storageDirectory, true)) {
+      throw new Error('تعذر تأمين مجلد مرفقات CRM بصلاحيات المستخدم الحالي');
+    }
+  }
   const storedPath = path.join(storageDirectory, `${crypto.randomUUID()}${extension}`);
-  fs.copyFileSync(sourcePath, storedPath, fs.constants.COPYFILE_EXCL);
+  const plain = fs.readFileSync(sourcePath);
+  if (plain.length < 1 || plain.length > MAX_FILE_SIZE) {
+    throw new Error('يجب أن يكون الملف أقل من 25 ميجابايت وغير فارغ');
+  }
+  const encrypted = encryptBuffer(plain, getAttachmentKey());
+  fs.writeFileSync(storedPath, encrypted, { flag: 'wx', mode: 0o600 });
 
   try {
     return crmRepo.saveAttachment({
@@ -102,6 +184,7 @@ function getAttachments(recordType, recordId) {
   }
   const id = Number(recordId);
   if (!Number.isInteger(id) || id < 1) throw new Error('معرف السجل غير صحيح');
+  migratePlaintextAttachments();
   return crmRepo.getAttachments(recordType, id);
 }
 
@@ -110,14 +193,37 @@ async function openAttachment(attachmentId) {
   if (!Number.isInteger(id) || id < 1) throw new Error('معرف المرفق غير صحيح');
   const attachment = crmRepo.getAttachmentById(id);
   if (!attachment) throw new Error('المرفق غير موجود');
+  migratePlaintextAttachments();
   const storedPath = ensureSafeStoredPath(attachment.file_path);
   if (!fs.existsSync(storedPath)) throw new Error('ملف المرفق غير موجود على الجهاز');
-  const error = await shell.openPath(storedPath);
+  const extension = path.extname(storedPath).toLowerCase();
+  if (!Object.prototype.hasOwnProperty.call(MIME_TYPES, extension)) {
+    throw new Error('نوع ملف المرفق غير مسموح بفتحه');
+  }
+  if (fs.statSync(storedPath).size > MAX_FILE_SIZE + 32) {
+    throw new Error('حجم ملف مرفق CRM يتجاوز الحد المسموح به');
+  }
+  const plain = decryptBuffer(fs.readFileSync(storedPath), getAttachmentKey());
+  const copy = createPrivateCopy(
+    app,
+    plain,
+    extension,
+    OPEN_COPY_LIFETIME_MS
+  );
+  let error;
+  try {
+    error = await shell.openPath(copy.filePath);
+  } catch (openError) {
+    copy.cleanup();
+    throw openError;
+  }
+  if (error) copy.cleanup();
   if (error) throw new Error(`تعذر فتح الملف: ${error}`);
   return { opened: true };
 }
 
 function removeRecordAttachments(recordType, recordId) {
+  migratePlaintextAttachments();
   const files = crmRepo.removeAttachments(recordType, recordId);
   for (const file of files) {
     const storedPath = ensureSafeStoredPath(file.file_path);
@@ -126,4 +232,10 @@ function removeRecordAttachments(recordType, recordId) {
   return files.length;
 }
 
-module.exports = { addAttachment, getAttachments, openAttachment, removeRecordAttachments };
+module.exports = {
+  addAttachment,
+  getAttachments,
+  openAttachment,
+  removeRecordAttachments,
+  migratePlaintextAttachments,
+};

@@ -9,6 +9,7 @@ import { playSuccessBeep, playErrorBeep } from '../utils/beep.js';
 import { normalizeErrorMessage } from '../utils/normalizeError.js';
 import { useSettings } from '../contexts/SettingsContext.jsx';
 import { useBusinessProfile } from '../contexts/BusinessProfileContext.jsx';
+import { useMobileScanner } from '../contexts/MobileScannerContext.jsx';
 import { getSectorConfig } from '../utils/sectorConfig.js';
 
 // Modular POS Subcomponents
@@ -20,7 +21,7 @@ import ShiftCloseModal from '../components/pos/ShiftCloseModal.jsx';
 import ShiftReportModal from '../components/pos/ShiftReportModal.jsx';
 import PosTopBar from '../components/pos/PosTopBar.jsx';
 import OrderModeToggle, { getOrderModeLabel } from '../components/pos/OrderModeToggle.jsx';
-import { BarcodeIcon } from '../components/icons/PosIcons.jsx';
+import { BarcodeIcon, CameraIcon } from '../components/icons/PosIcons.jsx';
 import SearchBar from '../components/pos/SearchBar.jsx';
 import SpeedKeysBar from '../components/pos/SpeedKeysBar.jsx';
 import ScaleWeightModal from '../components/pos/ScaleWeightModal.jsx';
@@ -32,6 +33,7 @@ import * as authApi from '../api/auth.js';
 import * as customersApi from '../api/customers.js';
 import * as groceryApi from '../api/grocery.js';
 import * as loyaltyApi from '../api/loyalty.js';
+import * as mobileScannerApi from '../api/mobileScanner.js';
 import * as printingApi from '../api/printing.js';
 import * as productsApi from '../api/products.js';
 import * as salesApi from '../api/sales.js';
@@ -55,7 +57,13 @@ function POSPage({ onNavigate }) {
   const sectorConfig = useMemo(() => getSectorConfig(sectorKey), [sectorKey]);
   const [activeOrderMode, setActiveOrderMode] = useState('takeaway');
 
-  const { products, refresh: loadProducts, loading, error: productsError } = useProducts();
+  const { products: catalog, refresh: loadProducts, loading, error: productsError } = useProducts();
+  // A restaurant sells dishes only; its ingredients live on the stock page.
+  const products = useMemo(
+    () => (sectorKey === 'cafe_restaurant' ? catalog.filter((product) => product.kind === 'menu') : catalog),
+    [catalog, sectorKey]
+  );
+  const { openMobileScanner, connectedCount: mobileConnectedCount } = useMobileScanner();
   const [search, setSearch] = useState('');
   const debouncedSearch = useDebounce(search, 150);
   const [activeCategory, setActiveCategory] = useState('الكل');
@@ -397,9 +405,19 @@ function POSPage({ onNavigate }) {
     });
   }
 
-  async function handleBarcodeScan(code) {
+  async function handleBarcodeScan(code, meta) {
     if (!code) return;
     const cleanCode = normalizeBarcodeText(code);
+    const notifyPhone = (status, text) => {
+      if (meta?.source === 'mobile' && mobileScannerApi.ackMobileScannerScan.isAvailable()) {
+        mobileScannerApi.ackMobileScannerScan({
+          scanId: meta.scanId,
+          barcode: cleanCode,
+          status,
+          message: text,
+        }).catch(() => {});
+      }
+    };
     const allowGroceryBarcode = Boolean(
       sectorConfig.features?.scaleBarcode ||
       sectorConfig.features?.batchExpiry ||
@@ -414,11 +432,13 @@ function POSPage({ onNavigate }) {
             type: 'error',
             text: resolved.error,
           });
+          notifyPhone('error', resolved.error);
           return;
         }
         if (resolved && resolved.resolved && resolved.variantId) {
           setSearch('');
           if (resolved.soldByWeight && resolved.type === 'variant_item' && resolved.multiplier === 1) {
+            notifyPhone('ok', `اختر الوزن: ${resolved.productName}`);
             return setScaleModalItem({ id: resolved.variantId, productName: resolved.productName, selling_price: resolved.unitPrice, stock_quantity: resolved.variant?.stock_quantity, sku: resolved.variant?.sku, barcode: resolved.rawCode });
           }
           addScannedVariantToCart(
@@ -441,6 +461,7 @@ function POSPage({ onNavigate }) {
                 : null,
             }
           );
+          notifyPhone('ok', `تمت الإضافة: ${resolved.productName}`);
           if (resolved.batchWarning) {
             setMessage({
               type: 'warning',
@@ -454,27 +475,34 @@ function POSPage({ onNavigate }) {
       const variant = await productsApi.getProductByBarcode(cleanCode);
       if (!variant) {
         playErrorBeep();
+        const notFoundMsg = `الباركود (${cleanCode}) غير مسجل في النظام`;
         setMessage({
           type: 'error',
-          text: `الباركود (${cleanCode}) غير مسجل في النظام`,
+          text: notFoundMsg,
         });
+        notifyPhone('error', notFoundMsg);
         return;
       }
 
       if (variant.stock_quantity === 0) {
         playErrorBeep();
+        const outOfStockMsg = `المنتج "${variant.productName}" غير متوفر بالمخزون`;
         setMessage({
           type: 'error',
-          text: `المنتج "${variant.productName}" غير متوفر بالمخزون`,
+          text: outOfStockMsg,
         });
+        notifyPhone('error', outOfStockMsg);
         return;
       }
 
       setSearch('');
       addScannedVariantToCart(variant);
+      notifyPhone('ok', `تمت الإضافة: ${variant.productName}`);
     } catch (err) {
       playErrorBeep();
-      setMessage({ type: 'error', text: normalizeErrorMessage(err, 'فشل مسح الباركود.') });
+      const errMsg = normalizeErrorMessage(err, 'فشل مسح الباركود.');
+      setMessage({ type: 'error', text: errMsg });
+      notifyPhone('error', errMsg);
     }
   }
 
@@ -791,8 +819,6 @@ function POSPage({ onNavigate }) {
         items: cart.map((item) => ({
           variantId: item.variantId,
           quantity: item.quantity,
-          // Shown price only; the server prices every line (and its add-ons) itself.
-          unitPrice: item.basePrice ?? item.unitPrice,
           unitId: item.unitId || null,
           scaleBarcode: item.scaleBarcode || null,
           modifiers: item.modifiers?.map((m) => m.name),
@@ -1156,6 +1182,17 @@ function POSPage({ onNavigate }) {
             <BarcodeIcon size={20} />
             <span>باركود</span>
           </button>
+          <button
+            type="button"
+            className={`pos-barcode-btn pos-mobile-cam-btn${mobileConnectedCount > 0 ? ' is-connected' : ''}`}
+            title="ربط كاميرا الموبايل كسكانر باركود إذا لم يتوفر جهاز سكانر"
+            onClick={openMobileScanner}
+          >
+            {mobileConnectedCount > 0
+              ? <span className="pos-mobile-cam-dot" aria-hidden="true" />
+              : <CameraIcon size={20} />}
+            <span>{mobileConnectedCount > 0 ? `كاميرا (${mobileConnectedCount})` : 'كاميرا الموبايل'}</span>
+          </button>
           <OrderModeToggle
             sectorConfig={sectorConfig}
             activeOrderMode={activeOrderMode}
@@ -1305,6 +1342,7 @@ function POSPage({ onNavigate }) {
         isOpen={showTablesModal}
         onClose={() => setShowTablesModal(false)}
         onSelectTable={handleSelectTable}
+        onOpenReservations={onNavigate ? () => { setShowTablesModal(false); onNavigate('reservations'); } : undefined}
         canManage={hasPermission(posSessionUser, 'settings.manage')}
       />
 

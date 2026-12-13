@@ -92,12 +92,23 @@ describe('courts directory', () => {
     try {
       const court = courtsService.createCourt({ name: 'محكمة شمال القاهرة', court_type: 'first_instance' });
       const other = courtsService.createCourt({ name: 'محكمة أخرى', court_type: 'family' });
+      db.prepare('INSERT INTO customers VALUES (?, ?)').run(1, 'شركة النيل');
+      db.prepare(`
+        INSERT INTO legal_cases
+          (id, case_number, court_id, circuit_name, client_id, subject, status, created_at, updated_at, verdict_result, verdict_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(1, '8432/2026', court.id, 'الدائرة 3 مدني كلي', 1, 'تعويض', 'active', '2026-01-01', '2026-01-01', null, null);
+      db.prepare(`
+        INSERT INTO legal_cases
+          (id, case_number, court_id, circuit_name, client_id, subject, status, created_at, updated_at, verdict_result, verdict_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, date('now', '-3 months'), date('now'), ?, date('now', '-1 month'))
+      `).run(2, '445/2026', court.id, 'الدائرة 3 مدني كلي', 1, 'إيجار', 'judged', 'favorable');
+      db.prepare(`
+        INSERT INTO legal_cases
+          (id, case_number, court_id, circuit_name, client_id, subject, status, created_at, updated_at, verdict_result, verdict_date)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      `).run(3, '999/2026', other.id, 'الدائرة 1', 1, 'نفقة', 'active', '2026-01-01', '2026-01-01', null, null);
       db.exec(`
-        INSERT INTO customers VALUES (1, 'شركة النيل');
-        INSERT INTO legal_cases VALUES
-          (1, '8432/2026', '${court.id}', 'الدائرة 3 مدني كلي', 1, 'تعويض', 'active', '2026-01-01', '2026-01-01', NULL, NULL),
-          (2, '445/2026', '${court.id}', 'الدائرة 3 مدني كلي', 1, 'إيجار', 'judged', date('now', '-3 months'), date('now'), 'favorable', date('now', '-1 month')),
-          (3, '999/2026', '${other.id}', 'الدائرة 1', 1, 'نفقة', 'active', '2026-01-01', '2026-01-01', NULL, NULL);
         INSERT INTO court_sessions (id, case_id, session_date, session_reason, status) VALUES
           (1, 1, strftime('%Y-%m-%dT10:00', 'now', 'localtime', '+2 days'), 'مرافعة', 'scheduled'),
           (2, 2, '2026-02-01T09:00', NULL, 'postponed'),

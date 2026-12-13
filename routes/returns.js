@@ -1,21 +1,22 @@
 const express = require('express');
 const router = express.Router();
 const returnsService = require('../electron/services/returns.service');
+const {
+  validateExpress,
+  saleIdParamSchema,
+  returnProcessBodySchema,
+} = require('../electron/validators/zod');
 
-router.get('/returns/find-sale/:saleId', (req, res, next) => {
+router.get('/returns/find-sale/:saleId', validateExpress({ params: saleIdParamSchema }), (req, res, next) => {
   try {
-    const saleId = Number(req.params.saleId);
-    if (isNaN(saleId)) {
-      return res.status(400).json({ error: 'معرف البيع غير صالح' });
-    }
-    const data = returnsService.findSale(saleId);
+    const data = returnsService.findSale(req.params.saleId);
     res.json(data);
   } catch (err) {
     next(err);
   }
 });
 
-router.post('/returns/process', (req, res, next) => {
+router.post('/returns/process', validateExpress({ body: returnProcessBodySchema }), (req, res, next) => {
   try {
     const result = returnsService.processReturn(req.body);
     res.json({ success: true, ...result });

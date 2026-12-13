@@ -8,11 +8,14 @@ function toId(value) {
   return id;
 }
 
+// The signing secret leaves the main process once, in the create reply; every other reply only says one exists.
+const hideSecret = ({ secret, ...hook }) => ({ ...hook, has_secret: Boolean(secret) });
+
 // Webhooks send store data to outside URLs, so only the owner/admin manages them.
 function registerWebhooksHandlers() {
   safeHandle('webhooks:getAll', () => {
     authService.requireAdmin();
-    return { events: webhooksService.WEBHOOK_EVENTS, webhooks: webhooksService.list() };
+    return { events: webhooksService.WEBHOOK_EVENTS, webhooks: webhooksService.list().map(hideSecret) };
   });
 
   safeHandle('webhooks:create', (_event, data) => {
@@ -20,9 +23,9 @@ function registerWebhooksHandlers() {
     return webhooksService.create(data);
   });
 
-  safeHandle('webhooks:update', (_event, { id, ...data } = {}) => {
+  safeHandle('webhooks:update', async (_event, { id, ...data } = {}) => {
     authService.requireAdmin();
-    return webhooksService.update(toId(id), data);
+    return hideSecret(await webhooksService.update(toId(id), data));
   });
 
   safeHandle('webhooks:delete', (_event, id) => {

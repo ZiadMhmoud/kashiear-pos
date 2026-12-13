@@ -30,13 +30,32 @@ function generateCertificateNumber(hwid) {
  */
 function getCertificate() {
   const licenseStatus = getLicenseStatus();
+  const planType = licenseStatus.licenseType?.includes('مدى الحياة')
+    ? 'مدى الحياة (Lifetime)'
+    : (licenseStatus.licenseType || (licenseStatus.isTrial ? 'فترة تجريبية (30 يوم)' : 'سنوي (Annual)'));
+
   const rawSaved = Settings.get('license_certificate');
   if (rawSaved) {
     try {
       const parsed = JSON.parse(rawSaved);
-      // If hardware ID matches and status is current, return saved certificate
+      // If hardware ID matches and status is current, return saved certificate (keeping trial copy/days fresh).
       if (parsed.hwid === licenseStatus.hwid && parsed.isActivated === licenseStatus.isActivated) {
-        return parsed;
+        if (!licenseStatus.isTrial && parsed.planType === planType) {
+          return parsed;
+        }
+        const refreshed = {
+          ...parsed,
+          planType,
+          isTrial: licenseStatus.isTrial,
+          remainingDays: licenseStatus.remainingDays,
+          expiryDateAr: licenseStatus.expiryDate || (licenseStatus.isTrial ? `متبقي ${licenseStatus.remainingDays} يوم` : 'غير محدد'),
+        };
+        try {
+          Settings.set('license_certificate', JSON.stringify(refreshed));
+        } catch (err) {
+          logError('LicenseCertificate:save', err);
+        }
+        return refreshed;
       }
     } catch {}
   }
@@ -60,9 +79,6 @@ function getCertificate() {
 
   const certNumber = generateCertificateNumber(hwid);
   const activatedAt = Number(Settings.get('license_activated_at')) || Date.now();
-  const planType = licenseStatus.licenseType?.includes('مدى الحياة')
-    ? 'مدى الحياة (Lifetime)'
-    : (licenseStatus.licenseType || (licenseStatus.isTrial ? 'فترة تجريبية (30 يوم)' : 'سنوي (Annual)'));
 
   const certificate = {
     certificateNumber: certNumber,

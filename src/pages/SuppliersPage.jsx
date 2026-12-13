@@ -437,7 +437,6 @@ function SuppliersPage({ onNavigate }) {
         supplierId: purchaseForm.supplierId,
         invoiceNumber: purchaseForm.invoiceNumber,
         items: purchaseForm.items,
-        totalAmount: purchaseCalculatedTotal,
         paidAmount: Number(purchaseForm.paidAmount || 0),
         dueDate: purchaseForm.dueDate || null,
         orderedAt: purchaseForm.orderedAt || null,

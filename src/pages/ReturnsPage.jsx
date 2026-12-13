@@ -1,5 +1,8 @@
 import { useState, useEffect, useCallback } from 'react';
 import useBarcodeScanner from '../hooks/useBarcodeScanner.js';
+import { useMobileScanner } from '../contexts/MobileScannerContext.jsx';
+import { CameraIcon } from '../components/icons/PosIcons.jsx';
+import * as mobileScannerApi from '../api/mobileScanner.js';
 import * as productsApi from '../api/products.js';
 import * as salesApi from '../api/sales.js';
 
@@ -29,6 +32,7 @@ function ReturnsPage() {
   const [message, setMessage] = useState(null);
 
   const [recentReturns, setRecentReturns] = useState([]);
+  const { openMobileScanner, connectedCount: mobileConnectedCount } = useMobileScanner();
 
   const loadRecent = useCallback(async () => {
     try {
@@ -44,12 +48,24 @@ function ReturnsPage() {
     loadRecent();
   }, [loadRecent]);
 
-  async function performSearch(idToSearch) {
+  async function performSearch(idToSearch, scanMeta = null) {
     const raw = idToSearch !== undefined ? idToSearch : saleId;
     const cleanId = String(raw).replace(/[^\d]/g, '');
     const parsedId = parseInt(cleanId, 10);
+    const notifyPhone = (status, text) => {
+      if (scanMeta?.source === 'mobile' && mobileScannerApi.ackMobileScannerScan.isAvailable()) {
+        mobileScannerApi.ackMobileScannerScan({
+          scanId: scanMeta.scanId,
+          barcode: String(raw || '').trim(),
+          status,
+          message: text,
+        }).catch(() => {});
+      }
+    };
     if (!parsedId || isNaN(parsedId)) {
-      setError('يرجى إدخال أو مسح رقم فاتورة صحيح');
+      const msg = 'يرجى إدخال أو مسح رقم فاتورة صحيح';
+      setError(msg);
+      notifyPhone('error', msg);
       return;
     }
 
@@ -61,12 +77,17 @@ function ReturnsPage() {
     try {
       const data = await salesApi.findSaleForReturn(parsedId);
       if (!data) {
-        setError(`لم يتم العثور على أي بيانات للفاتورة رقم #${parsedId}`);
+        const msg = `لم يتم العثور على أي بيانات للفاتورة رقم #${parsedId}`;
+        setError(msg);
+        notifyPhone('error', msg);
       } else {
         setSale(data);
+        notifyPhone('ok', `تم تحميل الفاتورة #${parsedId}`);
       }
     } catch (err) {
-      setError(formatError(err));
+      const msg = formatError(err);
+      setError(msg);
+      notifyPhone('error', msg);
     } finally {
       setLoading(false);
     }
@@ -77,11 +98,18 @@ function ReturnsPage() {
     performSearch();
   }
 
-  useBarcodeScanner((scannedCode) => {
+  useBarcodeScanner((scannedCode, meta) => {
     const cleanId = String(scannedCode).replace(/[^\d]/g, '');
     if (cleanId) {
       setSaleId(cleanId);
-      performSearch(cleanId);
+      performSearch(cleanId, meta);
+    } else if (meta?.source === 'mobile' && mobileScannerApi.ackMobileScannerScan.isAvailable()) {
+      mobileScannerApi.ackMobileScannerScan({
+        scanId: meta.scanId,
+        barcode: String(scannedCode || '').trim(),
+        status: 'error',
+        message: 'يرجى مسح باركود رقم فاتورة صحيح',
+      }).catch(() => {});
     }
   });
 
@@ -183,7 +211,7 @@ function ReturnsPage() {
           <label className="form-label" style={{ fontWeight: '700', marginBottom: '8px', display: 'block' }}>
             بحث عن فاتورة برقمها
           </label>
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', maxWidth: '540px' }}>
+          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', maxWidth: '720px', flexWrap: 'wrap' }}>
             <input
               type="text"
               className="form-input form-input-lg"
@@ -195,6 +223,16 @@ function ReturnsPage() {
             />
             <button type="submit" className="primary-btn" style={{ padding: '12px 24px', whiteSpace: 'nowrap' }}>
               <span>🔍</span> بحث عن الفاتورة
+            </button>
+            <button
+              type="button"
+              className="secondary-btn"
+              onClick={openMobileScanner}
+              title="ربط كاميرا الموبايل لمسح باركود الفاتورة"
+              style={{ display: 'inline-flex', alignItems: 'center', gap: '6px', padding: '12px 16px', whiteSpace: 'nowrap' }}
+            >
+              <CameraIcon size={18} />
+              <span>{mobileConnectedCount > 0 ? `كاميرا (${mobileConnectedCount})` : 'كاميرا الموبايل'}</span>
             </button>
           </div>
           {error && (

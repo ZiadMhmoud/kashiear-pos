@@ -72,6 +72,7 @@ const { ensureGymTraining } = require('./gym');
 const { ensureAutoWorkshop } = require('./autoWorkshop');
 const { ensureLegalPractice } = require('./legalPractice');
 const { addColumnIfMissing } = require('./helpers');
+const { runVersionedMigrations } = require('./versioned');
 
 // The v1 -> v2 upgrade steps. Every one checks before it alters, so re-running is safe.
 function runLegacyMigrations(dbInstance = db) {
@@ -159,12 +160,38 @@ function repairLegacySchemaDrift(dbInstance = db) {
   else logInfo('[DB] تم إصلاح أعمدة قاعدة البيانات الناقصة.');
 }
 
+// The sector templates the setup wizard reads are seeded only by the versioned upgrade, which a database that is
+// already at the current version never runs again. If they are gone (a restored or copied file), the wizard fails
+// with "sector not available". So check them on every start and re-seed the missing ones.
+function ensureOnboardingPresets(dbInstance = db) {
+  if (dbInstance !== db) return false; // the seeding code works on the app database
+  try {
+    const { SECTOR_PRESETS } = require('../onboardingPresets.data');
+    const have = new Set(dbInstance.prepare('SELECT sector_key FROM onboarding_presets').all().map((row) => row.sector_key));
+    if (SECTOR_PRESETS.every((preset) => have.has(preset.sector_key))) return false;
+    migrateOnboardingTables();
+    logInfo('[DB] أُعيدت تغذية قوالب القطاعات الناقصة في معالج التهيئة.');
+    return true;
+  } catch (err) {
+    console.error('[DB] تعذر فحص قوالب معالج التهيئة:', err.message);
+    return false;
+  }
+}
+
 function runAllMigrations(dbInstance = db) {
   const currentVersion = dbInstance.pragma('user_version', { simple: true }) || 0;
+
+  // A database written by a newer app must not be touched by an older one: it would miss columns and corrupt data.
+  if (currentVersion > DATABASE_SCHEMA_VERSION) {
+    const err = new Error(`قاعدة البيانات (إصدار ${currentVersion}) أحدث من هذا التطبيق (إصدار ${DATABASE_SCHEMA_VERSION}). حدّث التطبيق إلى آخر إصدار قبل المتابعة.`);
+    err.code = 'APP_OUTDATED_FOR_DATABASE';
+    throw err;
+  }
 
   if (currentVersion >= DATABASE_SCHEMA_VERSION) {
     // محدثة بالفعل للإصدار المستهدف: لا ترحيلات، فقط فحص سريع للأعمدة الأساسية
     repairLegacySchemaDrift(dbInstance);
+    ensureOnboardingPresets(dbInstance);
     return;
   }
 
@@ -528,6 +555,74 @@ function runAllMigrations(dbInstance = db) {
     logInfo('[DB] تمت ترقية قاعدة البيانات بنجاح إلى الإصدار 47 (حذف نظام تذاكر الصيانة وسير العمل).');
   }
 
+  if (currentVersion < 48) {
+    // Restaurants keep dishes (kind='menu') apart from ingredients (kind='stock').
+    addColumnIfMissing('products', 'kind', "TEXT NOT NULL DEFAULT 'stock' CHECK(kind IN ('stock','menu'))", dbInstance);
+    // Only an existing restaurant is backfilled: an ingredient stays 'stock', everything else
+    // (dishes, and items sold as they are, like a bottle of water) goes to the menu so the till keeps them.
+    const restaurant = dbInstance.prepare("SELECT 1 FROM business_profiles WHERE is_active = 1 AND key = 'cafe_restaurant'").get();
+    if (restaurant) {
+      ensureRecipes(dbInstance);
+      dbInstance.exec(`
+        UPDATE products SET kind = 'menu'
+        WHERE id NOT IN (
+          SELECT pv.product_id FROM recipe_items r JOIN product_variants pv ON pv.id = r.ingredient_variant_id
+        )
+      `);
+    }
+    dbInstance.pragma('user_version = 48');
+    logInfo('[DB] تمت ترقية قاعدة البيانات بنجاح إلى الإصدار 48 (فصل أطباق المنيو عن المكونات في المطاعم).');
+  }
+
+  if (currentVersion < 49) {
+    // Auto-workshop got its own permission keys (workshop.*) instead of riding on enterprise.*.
+    // Existing roles that could open workshop screens keep read/manage access on upgrade.
+    const hasRoles = dbInstance.prepare(
+      "SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'role_permissions'"
+    ).get();
+    if (hasRoles) {
+      dbInstance.transaction(() => {
+        dbInstance.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_key, permission_key)
+          SELECT role_key, 'workshop.view' FROM role_permissions WHERE permission_key = 'enterprise.view'
+        `).run();
+        dbInstance.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_key, permission_key)
+          SELECT role_key, 'workshop.manage' FROM role_permissions WHERE permission_key = 'enterprise.manage'
+        `).run();
+        dbInstance.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_key, permission_key)
+          SELECT role_key, 'workshop.reminders' FROM role_permissions WHERE permission_key = 'enterprise.manage'
+        `).run();
+        dbInstance.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_key, permission_key)
+          SELECT role_key, 'workshop.reports' FROM role_permissions WHERE permission_key = 'reports.view'
+        `).run();
+        dbInstance.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_key, permission_key)
+          SELECT 'manager', 'workshop.view' WHERE EXISTS (SELECT 1 FROM system_roles WHERE role_key = 'manager')
+        `).run();
+        dbInstance.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_key, permission_key)
+          SELECT 'manager', 'workshop.manage' WHERE EXISTS (SELECT 1 FROM system_roles WHERE role_key = 'manager')
+        `).run();
+        dbInstance.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_key, permission_key)
+          SELECT 'manager', 'workshop.reminders' WHERE EXISTS (SELECT 1 FROM system_roles WHERE role_key = 'manager')
+        `).run();
+        dbInstance.prepare(`
+          INSERT OR IGNORE INTO role_permissions (role_key, permission_key)
+          SELECT 'manager', 'workshop.reports' WHERE EXISTS (SELECT 1 FROM system_roles WHERE role_key = 'manager')
+        `).run();
+      })();
+    }
+    dbInstance.pragma('user_version = 49');
+    logInfo('[DB] تمت ترقية قاعدة البيانات بنجاح إلى الإصدار 49 (صلاحيات ورش السيارات المستقلة).');
+  }
+
+  // Every schema change after v49: one numbered file each, applied in its own transaction.
+  runVersionedMigrations(dbInstance);
+
   // Earlier steps may rebuild the sales tables; make sure the guards exist at the end.
   ensureSalesLedgerGuards(dbInstance);
   ensureKitchenLedger(dbInstance);
@@ -538,6 +633,8 @@ function runAllMigrations(dbInstance = db) {
   ensureLoyalty(dbInstance);
   ensureReservations(dbInstance);
   ensureDeliveryOrders(dbInstance);
+  ensureWasteLog(dbInstance);
+  ensureRecommendations(dbInstance);
   ensureGymTraining(dbInstance);
   ensureAutoWorkshop(dbInstance);
   ensureLegalPractice(dbInstance);
@@ -546,6 +643,4 @@ function runAllMigrations(dbInstance = db) {
   migrateIntelligenceTables(dbInstance);
 }
 
-module.exports = { runAllMigrations, findLegacySchemaDrift, repairLegacySchemaDrift };
-  ensureWasteLog(dbInstance);
-  ensureRecommendations(dbInstance);
+module.exports = { runAllMigrations, findLegacySchemaDrift, repairLegacySchemaDrift, ensureOnboardingPresets };

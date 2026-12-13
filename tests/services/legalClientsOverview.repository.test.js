@@ -32,12 +32,18 @@ describe('getLegalClientsOverview', () => {
         ('2/2026', 'شمال القاهرة', 1, 'خصم', 'موضوع', 'civil', 'closed', 5000, 5000),
         ('3/2026', 'شمال القاهرة', 2, 'خصم', 'موضوع', 'commercial', 'adjourned', 20000, 0);
       INSERT INTO customer_power_of_attorneys (customer_id, number, issued_at, scope, expires_at) VALUES
-        (1, '4421', '2024-01-01', 'عام', NULL),
-        (2, '1180', '2024-01-01', 'خاص', '${futureDate(6)}');
+        (1, '4421', '2024-01-01', 'عام', NULL);
       INSERT INTO legal_client_interactions (customer_id, type, subject, follow_up_date) VALUES
-        (3, 'call', 'مكالمة بخصوص عرض الأتعاب', '${TODAY}'),
         (1, 'note', 'ملاحظة قديمة', '2020-01-01');
     `);
+    db.prepare(`
+      INSERT INTO customer_power_of_attorneys (customer_id, number, issued_at, scope, expires_at)
+      VALUES (?, ?, ?, ?, ?)
+    `).run(2, '1180', '2024-01-01', 'خاص', futureDate(6));
+    db.prepare(`
+      INSERT INTO legal_client_interactions (customer_id, type, subject, follow_up_date)
+      VALUES (?, ?, ?, ?)
+    `).run(3, 'call', 'مكالمة بخصوص عرض الأتعاب', TODAY);
   });
 
   afterAll(() => db.close());

@@ -4,6 +4,7 @@
  */
 
 const http = require('node:http');
+const https = require('node:https');
 const url = require('node:url');
 const path = require('node:path');
 const fs = require('node:fs');
@@ -11,10 +12,23 @@ const crypto = require('node:crypto');
 require('dotenv').config({ path: path.join(__dirname, '.env') });
 const jwt = require('jsonwebtoken');
 const bcrypt = require('bcryptjs');
+const { hashPassword } = require('./electron/security/passwordHash');
 const { applyCorsPolicy } = require('./electron/security/corsPolicy');
+const { applySecurityHeaders } = require('./electron/security/securityHeaders');
+const { sanitizeInputValue } = require('./electron/security/inputSanitizer');
 const { verifyCsrfRequest, generateCsrfToken } = require('./electron/security/csrfProtection');
+const { checkAppVersion } = require('./electron/security/appVersionGate');
+const {
+  isLoopbackHost,
+  isHttpsRequest,
+  setSecureCookie,
+  clearSecureCookie,
+  parseCookies,
+} = require('./electron/security/cookiePolicy');
+const { parseJsonBody, sendCompressedJSON } = require('./electron/utils/httpCompression');
+const { LanEventBroadcaster } = require('./electron/services/realtime/LanEventBroadcaster');
 
-const { writePool, queryWrite, queryRead, checkHealth, ensureDatabaseReady } = require('./electron/database/dbPool');
+const { writePool, queryWrite, queryRead, checkHealth, ensureDatabaseReady, closePools } = require('./electron/database/dbPool');
 const { personalProfileSchema, reviewSchema } = require('./electron/validators/schema');
 const { COURT_TYPES, validateCourtInput, isCourtId } = require('./electron/validators/courts');
 const {
@@ -26,6 +40,24 @@ const {
 } = require('./electron/services/centralPos.service');
 const syncIngest = require('./electron/services/syncIngest.service');
 const mobileReports = require('./electron/services/mobileReports.service');
+const centralWebhooks = require('./electron/services/centralWebhooks.service');
+const centralTracking = require('./electron/services/centralTracking.service');
+const { createCentralQueues } = require('./electron/services/centralQueues.service');
+const {
+  parseWithZod,
+  validateCentralEnv,
+  loginBodySchema,
+  centralUserCreateSchema,
+  centralBranchCreateSchema,
+  centralSyncDeviceCreateSchema,
+  centralSyncDeviceSubscriptionSchema,
+  centralIdBodySchema,
+  centralSettingsBodySchema,
+  centralWebhookCreateSchema,
+  centralWebhookUpdateSchema,
+  centralKitchenStatusSchema,
+  centralSaleCreateSchema,
+} = require('./electron/validators/zod');
 
 // Parse command line arguments for port and instance ID
 const args = process.argv.slice(2);
@@ -41,7 +73,7 @@ const PORT = argPort || Number(process.env.PORT) || 5000;
 const BIND_HOST = process.env.CENTRAL_BIND_HOST || '127.0.0.1';
 // Short-lived tokens; the desktop client refreshes them periodically via /api/auth/refresh.
 const TOKEN_TTL = process.env.CENTRAL_TOKEN_TTL || '8h';
-const DUMMY_PASSWORD_HASH = bcrypt.hashSync(crypto.randomBytes(16).toString('hex'), 10);
+const DUMMY_PASSWORD_HASH = hashPassword(crypto.randomBytes(16).toString('hex'));
 const INSTANCE_ID = argInstance || process.env.INSTANCE_ID || `api-node-${PORT}`;
 
 // Enforce strong JWT_SECRET: Reject hardcoded fallbacks and insecure default secrets
@@ -68,56 +100,203 @@ if (!JWT_SECRET || !JWT_SECRET.trim() || INSECURE_DEFAULT_SECRETS.has(JWT_SECRET
 const serverStartTime = Date.now();
 let totalRequestsHandled = 0;
 
-// Helper: send JSON response
+// Helper: send compact/gzipped JSON response
 function sendJSON(res, statusCode, data) {
-  res.writeHead(statusCode, {
-    'Content-Type': 'application/json; charset=utf-8',
+  sendCompressedJSON(res, statusCode, data, {
     'X-Instance-ID': INSTANCE_ID,
     'X-Server-Port': String(PORT),
   });
-  res.end(JSON.stringify(data, null, 2));
 }
 
-// Helper: parse JSON request body (Default 2MB limit to prevent memory exhaustion / DoS)
+// Helper: parse JSON request body (supports gzip/deflate, default 2MB limit)
 const DEFAULT_MAX_BODY_BYTES = 2 * 1024 * 1024; // 2 MegaBytes
 function parseBody(req, maxBytes = DEFAULT_MAX_BODY_BYTES) {
-  return new Promise((resolve, reject) => {
-    const chunks = [];
-    let bodySize = 0;
-    req.on('data', (chunk) => {
-      bodySize += chunk.length;
-      if (bodySize > maxBytes) {
-        req.destroy(); // قطع الاتصال فوراً لحماية الرام وشبكة السيرفر
-        const err = new Error('حجم البيانات المرسلة تجاوز الحد المسموح (2MB)');
-        err.statusCode = 413;
-        return reject(err);
-      }
-      chunks.push(chunk);
-    });
-    req.on('end', () => {
-      // Join bytes first: an Arabic letter split across two chunks would turn into garbage if decoded per chunk.
-      const body = Buffer.concat(chunks).toString('utf8');
-      if (!body) return resolve({});
-      try {
-        resolve(JSON.parse(body));
-      } catch {
-        const err = new Error('صيغة JSON غير صالحة');
-        err.statusCode = 400;
-        reject(err);
-      }
-    });
-    req.on('error', reject);
+  return parseJsonBody(req, maxBytes);
+}
+
+const SESSION_COOKIE_NAME = 'fox_session';
+const revokedTokenIds = new Map();
+const CENTRAL_LOGIN_LOCKOUT_MAX = 5;
+const CENTRAL_LOGIN_LOCKOUT_STEPS_MIN = [1, 5, 15];
+const centralLoginAttempts = new Map();
+let revokedSchemaReady = false;
+
+function passwordStamp(user) {
+  return crypto.createHash('sha256').update(String(user?.password_hash || '')).digest('hex').slice(0, 16);
+}
+
+async function ensureRevokedTokensSchema() {
+  if (revokedSchemaReady) return;
+  try {
+    await queryWrite(`
+      CREATE TABLE IF NOT EXISTS central_revoked_tokens (
+        jti TEXT PRIMARY KEY,
+        expires_at TIMESTAMPTZ NOT NULL,
+        revoked_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+      )
+    `);
+    revokedSchemaReady = true;
+  } catch {
+    // Graceful fallback when running against mock DB pools in unit tests
+  }
+}
+
+async function persistRevokedToken(jti, expMs) {
+  try {
+    await ensureRevokedTokensSchema();
+    await queryWrite(
+      `INSERT INTO central_revoked_tokens (jti, expires_at)
+       VALUES ($1, TO_TIMESTAMP($2 / 1000.0))
+       ON CONFLICT (jti) DO NOTHING`,
+      [jti, expMs]
+    );
+  } catch {
+    // In-memory blacklist remains active when DB is mocked/unavailable
+  }
+}
+
+async function isCentralTokenRevokedDb(jti) {
+  if (!jti) return false;
+  if (revokedTokenIds.has(jti)) return true;
+  try {
+    const res = await queryRead(
+      `SELECT jti FROM central_revoked_tokens
+       WHERE jti = $1 AND expires_at > CURRENT_TIMESTAMP
+       LIMIT 1`,
+      [jti]
+    );
+    if (res?.rows?.[0]?.jti === jti) {
+      revokedTokenIds.set(jti, Date.now() + 8 * 3600 * 1000);
+      return true;
+    }
+  } catch {
+    // Fallback to in-memory revocation map if table does not exist yet
+  }
+  return false;
+}
+
+function getCentralLoginLockout(usernameKey) {
+  const entry = centralLoginAttempts.get(usernameKey);
+  if (entry?.lockoutUntil && Date.now() < entry.lockoutUntil) {
+    return entry.lockoutUntil - Date.now();
+  }
+  return 0;
+}
+
+function recordCentralFailedLogin(usernameKey) {
+  if (!usernameKey) return 0;
+  const entry = centralLoginAttempts.get(usernameKey) || { count: 0, lockoutUntil: 0, strikes: 0 };
+  entry.count += 1;
+  if (entry.count >= CENTRAL_LOGIN_LOCKOUT_MAX) {
+    const minutes = CENTRAL_LOGIN_LOCKOUT_STEPS_MIN[Math.min(entry.strikes || 0, CENTRAL_LOGIN_LOCKOUT_STEPS_MIN.length - 1)];
+    const durationMs = minutes * 60 * 1000;
+    entry.lockoutUntil = Date.now() + durationMs;
+    entry.strikes = (entry.strikes || 0) + 1;
+    entry.count = 0;
+    centralLoginAttempts.set(usernameKey, entry);
+    console.warn(`[SECURITY] Account lockout triggered for central login (${usernameKey}) strike=${entry.strikes} minutes=${minutes}`);
+    return durationMs;
+  }
+  centralLoginAttempts.set(usernameKey, entry);
+  return 0;
+}
+
+function clearCentralFailedLogin(usernameKey) {
+  centralLoginAttempts.delete(usernameKey);
+}
+
+function readAuthToken(req) {
+  const authHeader = req?.headers?.['authorization'];
+  if (authHeader) {
+    const parts = String(authHeader).split(' ');
+    if (parts.length === 2 && parts[0] === 'Bearer' && parts[1]) {
+      return parts[1].trim();
+    }
+  }
+  if (process.env.NODE_ENV === 'production' && !isHttpsRequest(req)) {
+    return null;
+  }
+  const cookies = parseCookies(req);
+  return cookies[SESSION_COOKIE_NAME] || null;
+}
+
+function revokeCentralToken(tokenOrDecoded) {
+  try {
+    const decoded = typeof tokenOrDecoded === 'string'
+      ? jwt.decode(tokenOrDecoded)
+      : tokenOrDecoded;
+    if (!decoded?.jti) return Promise.resolve();
+    const expMs = decoded.exp ? decoded.exp * 1000 : Date.now() + 8 * 3600 * 1000;
+    revokedTokenIds.set(decoded.jti, expMs);
+    const ttlMs = expMs - Date.now();
+    if (ttlMs > 0) {
+      const timer = setTimeout(() => revokedTokenIds.delete(decoded.jti), ttlMs);
+      timer.unref?.();
+    }
+    return persistRevokedToken(decoded.jti, expMs).catch(() => {});
+  } catch {
+    return Promise.resolve();
+  }
+}
+
+function signCentralToken(user) {
+  const payload = {
+    id: user.id,
+    username: user.username,
+    role: user.role,
+    branch_id: user.branch_id,
+    jti: crypto.randomUUID(),
+  };
+  if (user?.password_hash) {
+    payload.pwv = passwordStamp(user);
+  }
+  return jwt.sign(
+    payload,
+    JWT_SECRET,
+    { algorithm: 'HS256', expiresIn: TOKEN_TTL }
+  );
+}
+
+function setSessionCookie(res, token, req) {
+  const decoded = jwt.decode(token);
+  const maxAge = decoded?.exp ? Math.max(60, decoded.exp - Math.floor(Date.now() / 1000)) : 8 * 3600;
+  setSecureCookie(res, req, SESSION_COOKIE_NAME, token, {
+    httpOnly: true,
+    sameSite: 'Strict',
+    priority: 'High',
+    maxAge,
   });
 }
 
-// Helper: JWT authentication & Role verification
+function clearSessionCookie(res, req) {
+  clearSecureCookie(res, req, SESSION_COOKIE_NAME, {
+    httpOnly: true,
+    sameSite: 'Strict',
+  });
+  clearSecureCookie(res, req, 'XSRF-TOKEN', {
+    httpOnly: false,
+    sameSite: 'Strict',
+  });
+}
+
+function isBrowserSessionRequest(req, body) {
+  if (body?.useCookie === true) return true;
+  const origin = req?.headers?.origin;
+  if (origin && origin !== 'null') return true;
+  const fetchMode = String(req?.headers?.['sec-fetch-mode'] || '').toLowerCase();
+  return fetchMode === 'cors' || fetchMode === 'same-origin';
+}
+
+// Helper: JWT authentication & Role verification (supports Bearer header and HttpOnly cookie)
 function authenticate(req) {
-  const authHeader = req.headers['authorization'];
-  if (!authHeader) return null;
-  const parts = authHeader.split(' ');
-  if (parts.length !== 2 || parts[0] !== 'Bearer') return null;
+  const token = readAuthToken(req);
+  if (!token) return null;
   try {
-    return jwt.verify(parts[1], JWT_SECRET, { algorithms: ['HS256'] });
+    const decoded = jwt.verify(token, JWT_SECRET, { algorithms: ['HS256'] });
+    if (decoded?.jti && revokedTokenIds.has(decoded.jti)) {
+      return null;
+    }
+    return decoded;
   } catch {
     return null;
   }
@@ -126,15 +305,16 @@ function authenticate(req) {
 // Enterprise Sector Profiles Registry
 const ENTERPRISE_PROFILES = [
   { key: 'retail', name: '🛍️ تجزئة وملابس (Retail & Apparel)', modules: ['pos', 'inventory', 'crm', 'reports', 'settings'] },
-  { key: 'maintenance', name: '🛠️ ورشة صيانة وخدمات (Maintenance & Repair)', modules: ['crm', 'inventory', 'pos', 'reports', 'settings'] },
   { key: 'subscriptions_gym', name: '🏋️ جيم واشتراكات (Gym & Subscriptions)', modules: ['subscriptions', 'pos', 'crm', 'reports', 'settings'] },
   { key: 'grocery', name: '🛒 سوبرماركت وبقالة (Grocery & Supermarket)', modules: ['pos', 'inventory', 'purchases', 'reports', 'settings'] },
 ];
 
 const {
+  applyRateLimitHeaders,
   checkActionRateLimit,
-  checkRateLimit,
+  checkRateLimitWithInfo,
   checkRequestActionRateLimit,
+  checkSyncRateLimit,
   getClientIp,
   tryAcquireRequestSlot,
 } = require('./electron/services/rateLimiter');
@@ -252,7 +432,138 @@ async function ensureSyncSchema() {
   await syncSchemaMigration;
 }
 
-const server = http.createServer(async (req, res) => {
+let webhooksSchemaMigration = null;
+let trackingSchemaMigration = null;
+async function ensureWebhooksSchema() {
+  if (!webhooksSchemaMigration) {
+    webhooksSchemaMigration = writePool.query(centralWebhooks.SCHEMA_SQL).catch((error) => {
+      webhooksSchemaMigration = null;
+      throw error;
+    });
+  }
+  await webhooksSchemaMigration;
+}
+
+async function ensureTrackingSchema() {
+  if (!trackingSchemaMigration) {
+    trackingSchemaMigration = writePool.query(centralTracking.SCHEMA_SQL).catch((error) => {
+      trackingSchemaMigration = null;
+      throw error;
+    });
+  }
+  await trackingSchemaMigration;
+}
+
+const centralQueues = createCentralQueues({
+  queryWrite,
+  queryRead,
+  syncIngestService: syncIngest,
+  webhooksService: centralWebhooks,
+});
+
+const centralBroadcaster = new LanEventBroadcaster({ heartbeatIntervalMs: 15000 });
+
+async function resolveAuthorizedWarehouseId(currentUser, rawHeader, { fallbackToBranchDefault = false } = {}) {
+  const hasHeader = rawHeader !== undefined && rawHeader !== null && String(rawHeader).trim() !== '';
+  if (hasHeader) {
+    const requestedId = Number(rawHeader);
+    if (!Number.isSafeInteger(requestedId) || requestedId <= 0) {
+      return { ok: false, statusCode: 400, error: 'معرف مخزن الفرع غير صالح' };
+    }
+    const res = await writePool.query(
+      'SELECT id, branch_id FROM warehouses WHERE id = $1 AND is_active = TRUE LIMIT 1',
+      [requestedId]
+    );
+    const warehouse = res.rows[0];
+    if (!warehouse) {
+      return { ok: false, statusCode: 403, error: 'المخزن المخصص لهذا الجهاز غير نشط أو غير موجود' };
+    }
+    if (currentUser?.branch_id != null && Number(warehouse.branch_id) !== Number(currentUser.branch_id)) {
+      return { ok: false, statusCode: 403, error: 'المخزن المحدد لا يتبع فرع حسابك' };
+    }
+    return { ok: true, warehouseId: Number(warehouse.id) };
+  }
+
+  if (fallbackToBranchDefault && currentUser?.branch_id != null) {
+    const defRes = await writePool.query(
+      'SELECT id FROM warehouses WHERE branch_id = $1 AND is_active = TRUE AND is_default = TRUE ORDER BY id LIMIT 1',
+      [currentUser.branch_id]
+    );
+    return { ok: true, warehouseId: defRes.rows[0]?.id ? Number(defRes.rows[0].id) : null };
+  }
+
+  return { ok: true, warehouseId: null };
+}
+
+// Device key + rate limit + subscription check for the sync endpoints. Sends the error itself and returns null.
+async function authenticateSyncDevice(req, res, clientIp) {
+  const key = syncIngest.readDeviceKey(req);
+  if (!key) { sendJSON(res, 401, { error: 'مفتاح مزامنة الجهاز مطلوب' }); return null; }
+  const syncLimit = await checkSyncRateLimit(key || clientIp);
+  applyRateLimitHeaders(res, syncLimit);
+  if (!syncLimit.allowed) {
+    res.setHeader('Retry-After', String(Math.max(1, Math.ceil(syncLimit.resetMs / 1000))));
+    sendJSON(res, 429, {
+      error: 'تم تجاوز الحد الأقصى لدفعات المزامنة مؤقتًا. يرجى المحاولة بعد لحظات.',
+      retryAfterMs: syncLimit.resetMs,
+    });
+    return null;
+  }
+  await ensureSyncSchema();
+  const device = await syncIngest.findDevice(queryWrite, key);
+  if (!device) { sendJSON(res, 401, { error: 'مفتاح مزامنة الجهاز غير صالح أو تم إلغاؤه' }); return null; }
+  // Subscription ended: the shop keeps selling locally and its backlog uploads once it renews.
+  if (device.expired) {
+    sendJSON(res, 402, { error: 'انتهى اشتراك المزامنة السحابية لهذا الجهاز. جدّد الاشتراك لاستكمال الرفع.' });
+    return null;
+  }
+  return device;
+}
+
+async function handleRequest(req, res) {
+  const parsedUrl = url.parse(req.url || '/', true);
+  if (parsedUrl.query && typeof parsedUrl.query === 'object') {
+    parsedUrl.query = sanitizeInputValue(parsedUrl.query);
+  }
+  const pathname = parsedUrl.pathname || '/';
+  const method = String(req.method || 'GET').toUpperCase();
+
+  // Public tracking routes run before CORS; set transport-aware headers here too.
+  applySecurityHeaders(res, {
+    isHttps: isHttpsRequest(req),
+    req,
+    contentSecurityPolicy: false,
+  });
+
+  if (process.env.NODE_ENV === 'production' && process.env.CENTRAL_REQUIRE_HTTPS === 'true' && !isHttpsRequest(req)) {
+    applySecurityHeaders(res, { isHttps: false });
+    return sendJSON(res, 426, { error: 'الاتصال المشفّر (HTTPS) مطلوب للوصول إلى الخادم' });
+  }
+
+  // Public customer car tracking (/t/:token...) and desktop sync (/api/track/:token...)
+  // Handled before POS CORS/CSRF because customers open /t/:token directly from mobile browsers.
+  if (pathname.startsWith('/t/') || pathname.startsWith('/api/track/')) {
+    const isSseStream = method === 'GET' && /^\/t\/[^/]+\/stream\/?$/.test(pathname);
+    const releaseSlot = isSseStream ? null : tryAcquireRequestSlot();
+    if (!isSseStream && !releaseSlot) {
+      res.setHeader('Retry-After', '1');
+      return sendJSON(res, 503, { error: 'الخادم مشغول حاليًا، يرجى المحاولة بعد لحظات' });
+    }
+    if (releaseSlot) {
+      res.once('finish', releaseSlot);
+      res.once('close', releaseSlot);
+    }
+    try {
+      const handled = await centralTracking.handleCentralTrackingRequest({
+        req, res, pathname, method, queryRead, queryWrite, ensureTrackingSchema,
+      });
+      if (handled) return;
+    } catch (err) {
+      console.error('Central Tracking Error:', err);
+      return sendJSON(res, 500, { error: 'حدث خطأ غير متوقع في الخادم' });
+    }
+  }
+
   if (!applyCorsPolicy(req, res)) {
     return sendJSON(res, 403, { error: 'هذا المصدر غير مسموح له بالاتصال بالخادم' });
   }
@@ -260,10 +571,21 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  const outdated = checkAppVersion(req);
+  if (outdated) return sendJSON(res, 426, outdated);
+
+  const session = authenticate(req);
+
   // -------------------------------------------------------------
   // Anti-CSRF Protection
   // -------------------------------------------------------------
-  const csrfResult = verifyCsrfRequest(req);
+  const authHeader = String(req.headers?.authorization || '');
+  const hasBearerHeader = /^Bearer\s+\S+/.test(authHeader);
+  const hasSessionCookie = Boolean(parseCookies(req)[SESSION_COOKIE_NAME]);
+  const csrfResult = verifyCsrfRequest(req, {
+    expectedBinding: session?.id ?? '',
+    strict: hasSessionCookie && !hasBearerHeader,
+  });
   if (!csrfResult.valid) {
     return sendJSON(res, 403, {
       error: csrfResult.message || 'تم رفض الطلب للاشتباه في هجوم CSRF',
@@ -279,7 +601,6 @@ const server = http.createServer(async (req, res) => {
   res.once('finish', releaseSlot);
   res.once('close', releaseSlot);
 
-  const session = authenticate(req);
   const actionLimit = await checkRequestActionRateLimit(req, session?.id, { trustProxy: true });
   if (actionLimit && !actionLimit.allowed) {
     res.setHeader('Retry-After', String(Math.ceil(actionLimit.retryAfterMs / 1000)));
@@ -290,29 +611,31 @@ const server = http.createServer(async (req, res) => {
   }
 
   const clientIp = getClientIp(req, { trustProxy: true });
-  if (!await checkRateLimit(`central-api:${clientIp}`)) {
-    res.writeHead(429, {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Retry-After': '60'
-    });
-    return res.end(JSON.stringify({
+  const globalLimit = await checkRateLimitWithInfo(`central-api:${clientIp}`);
+  applyRateLimitHeaders(res, globalLimit);
+  if (!globalLimit.allowed) {
+    const retrySec = Math.max(1, Math.ceil(globalLimit.resetMs / 1000));
+    res.setHeader('Retry-After', String(retrySec));
+    return sendJSON(res, 429, {
       error: 'تم تجاوز الحد الأقصى للطلبات. يرجى المحاولة بعد قليل.',
-      retryAfterMs: 60000,
-    }));
+      retryAfterMs: globalLimit.resetMs,
+    });
   }
 
   totalRequestsHandled++;
-  const parsedUrl = url.parse(req.url, true);
-  const pathname = parsedUrl.pathname;
-  const method = req.method.toUpperCase();
 
   try {
     // -------------------------------------------------------------
     // CSRF Token Endpoint
     // -------------------------------------------------------------
     if ((pathname === '/api/csrf-token' || pathname === '/api/auth/csrf-token') && method === 'GET') {
-      const token = generateCsrfToken(session?.id);
+      const token = generateCsrfToken(session?.id ?? '');
       res.setHeader('X-CSRF-Token', token);
+      setSecureCookie(res, req, 'XSRF-TOKEN', token, {
+        httpOnly: false,
+        sameSite: 'Strict',
+        maxAge: 24 * 3600,
+      });
       return sendJSON(res, 200, { csrfToken: token });
     }
 
@@ -334,27 +657,51 @@ const server = http.createServer(async (req, res) => {
     if ((pathname === '/mobile' || pathname === '/mobile/' || pathname === '/mobile/index.html') && method === 'GET') {
       const mobileHtmlPath = path.join(__dirname, 'public', 'mobile.html');
       if (fs.existsSync(mobileHtmlPath)) {
+        const nonce = crypto.randomBytes(16).toString('base64');
+        const html = fs.readFileSync(mobileHtmlPath, 'utf8').replaceAll('__CSP_NONCE__', nonce);
+        const csp = [
+          "default-src 'none'",
+          `script-src 'nonce-${nonce}'`,
+          `style-src 'nonce-${nonce}' https://fonts.googleapis.com`,
+          'font-src https://fonts.gstatic.com',
+          "connect-src 'self'",
+          "img-src 'self' data:",
+          "base-uri 'none'",
+          "form-action 'none'",
+          "frame-ancestors 'none'",
+        ].join('; ');
         res.writeHead(200, {
           'Content-Type': 'text/html; charset=utf-8',
-          'Cache-Control': 'no-cache',
+          'Cache-Control': 'no-store',
+          'Content-Security-Policy': csp,
         });
-        return fs.createReadStream(mobileHtmlPath).pipe(res);
+        return res.end(html);
       }
       return sendJSON(res, 404, { error: 'Mobile dashboard not found' });
     }
 
     // -------------------------------------------------------------
-    // 2. Authentication (Login)
+    // 2. Authentication (Login & Logout)
     // -------------------------------------------------------------
     if (pathname === '/api/auth/login' && method === 'POST') {
-      const { username, password } = await parseBody(req);
-      if (!username || !password) {
-        return sendJSON(res, 400, { error: 'اسم المستخدم وكلمة المرور مطلوبان' });
+      const rawBody = await parseBody(req);
+      const useCookie = isBrowserSessionRequest(req, rawBody);
+      const { username, password } = parseWithZod(loginBodySchema, rawBody);
+
+      const normalizedUsername = String(username).trim().toLowerCase();
+      const lockoutMs = getCentralLoginLockout(normalizedUsername);
+      if (lockoutMs > 0) {
+        const retrySec = Math.max(1, Math.ceil(lockoutMs / 1000));
+        res.setHeader('Retry-After', String(retrySec));
+        return sendJSON(res, 429, {
+          error: `تم قفل الحساب مؤقتًا بسبب كثرة المحاولات الخاطئة. يرجى المحاولة بعد ${retrySec} ثانية.`,
+          retryAfterMs: lockoutMs,
+        });
       }
 
       // Per-account limit so rotating client addresses cannot brute-force one user.
       const accountLimit = await checkActionRateLimit(
-        `account:${String(username).trim().toLowerCase()}`,
+        `account:${normalizedUsername}`,
         'POST /api/auth/login'
       );
       if (!accountLimit.allowed) {
@@ -365,45 +712,123 @@ const server = http.createServer(async (req, res) => {
         });
       }
 
-      const userRes = await queryRead('SELECT * FROM users WHERE username = $1 LIMIT 1', [username.trim()]);
+      const userRes = await queryRead('SELECT * FROM users WHERE LOWER(username) = LOWER($1) LIMIT 1', [username.trim()]);
       const user = userRes.rows[0];
       // Compare against a dummy hash for unknown users so timing does not reveal them.
       const isMatch = bcrypt.compareSync(String(password), user ? user.password_hash : DUMMY_PASSWORD_HASH);
       if (!user || !isMatch) {
+        const triggeredLockoutMs = recordCentralFailedLogin(normalizedUsername);
+        if (triggeredLockoutMs > 0) {
+          const retrySec = Math.max(1, Math.ceil(triggeredLockoutMs / 1000));
+          res.setHeader('Retry-After', String(retrySec));
+          return sendJSON(res, 429, {
+            error: 'تم تجاوز الحد الأقصى لمحاولات الدخول الخاطئة. تم قفل الحساب مؤقتًا.',
+            retryAfterMs: triggeredLockoutMs,
+          });
+        }
         return sendJSON(res, 401, { error: 'اسم المستخدم أو كلمة المرور غير صحيحة' });
       }
       if (!user.is_active) {
         return sendJSON(res, 403, { error: 'هذا الحساب معطل حالياً' });
       }
+      clearCentralFailedLogin(normalizedUsername);
 
-      const token = jwt.sign(
-        { id: user.id, username: user.username, role: user.role, branch_id: user.branch_id },
-        JWT_SECRET,
-        { algorithm: 'HS256', expiresIn: TOKEN_TTL }
-      );
+      const token = signCentralToken(user);
+      const userInfo = { id: user.id, username: user.username, role: user.role, branch_id: user.branch_id };
+      if (useCookie) {
+        setSessionCookie(res, token, req);
+        const csrfToken = generateCsrfToken(user.id);
+        res.setHeader('X-CSRF-Token', csrfToken);
+        return sendJSON(res, 200, {
+          cookieAuth: true,
+          csrfToken,
+          user: userInfo,
+        });
+      }
 
       return sendJSON(res, 200, {
         token,
-        user: { id: user.id, username: user.username, role: user.role, branch_id: user.branch_id },
+        user: userInfo,
       });
+    }
+
+    if (pathname === '/api/auth/logout' && method === 'POST') {
+      const rawToken = readAuthToken(req);
+      if (rawToken) await revokeCentralToken(rawToken);
+      clearSessionCookie(res, req);
+      return sendJSON(res, 200, { success: true });
     }
 
     // -------------------------------------------------------------
     // Cloud sync: a shop desktop pushes its rows with its device key
     // -------------------------------------------------------------
+    // Pictures: the desktop uploads each product/employee photo once, by content hash.
+    if (pathname === '/api/sync/files' && method === 'POST') {
+      const device = await authenticateSyncDevice(req, res, clientIp);
+      if (!device) return;
+      let file;
+      try {
+        file = syncIngest.validateFile(await parseBody(req, 4 * 1024 * 1024));
+      } catch (error) {
+        return sendJSON(res, error.statusCode || 400, { error: error.message });
+      }
+      return sendJSON(res, 200, await syncIngest.storeFile(queryWrite, device, file));
+    }
+
+    // Restore: a replacement device (same branch, new key) reads the lost device's rows and pictures.
+    if (pathname === '/api/sync/pull' && method === 'GET') {
+      const device = await authenticateSyncDevice(req, res, clientIp);
+      if (!device) return;
+      const params = new URL(req.url, 'http://localhost').searchParams;
+      try {
+        const sourceId = await syncIngest.findRestoreSource(queryWrite, device);
+        if (!sourceId) return sendJSON(res, 404, { error: 'لا توجد بيانات سابقة لهذا الفرع في السحابة لاسترجاعها' });
+        return sendJSON(res, 200, await syncIngest.pullRecords(queryWrite, sourceId, {
+          table: params.get('table'),
+          after: params.get('after'),
+          afterUuid: params.get('after_uuid'),
+          limit: params.get('limit'),
+        }));
+      } catch (error) {
+        return sendJSON(res, error.statusCode || 500, { error: error.statusCode ? error.message : 'تعذر قراءة بيانات المزامنة' });
+      }
+    }
+
+    const deviceFile = /^\/api\/sync\/files\/([0-9a-f]{64})$/.exec(pathname);
+    if (deviceFile && method === 'GET') {
+      const device = await authenticateSyncDevice(req, res, clientIp);
+      if (!device) return;
+      const file = await syncIngest.readFile(queryWrite, deviceFile[1], device.branch_id);
+      if (!file) return sendJSON(res, 404, { error: 'الملف غير موجود' });
+      res.writeHead(200, { 'Content-Type': file.mime, 'Content-Length': file.data.length, 'X-Content-Type-Options': 'nosniff' });
+      return res.end(file.data);
+    }
+
     if (pathname === '/api/sync/push' && method === 'POST') {
-      const key = syncIngest.readDeviceKey(req);
-      if (!key) return sendJSON(res, 401, { error: 'مفتاح مزامنة الجهاز مطلوب' });
-      await ensureSyncSchema();
-      const device = await syncIngest.findDevice(queryWrite, key);
-      if (!device) return sendJSON(res, 401, { error: 'مفتاح مزامنة الجهاز غير صالح أو تم إلغاؤه' });
+      const device = await authenticateSyncDevice(req, res, clientIp);
+      if (!device) return;
       let records;
       try {
         records = syncIngest.validateBatch(await parseBody(req, 8 * 1024 * 1024));
       } catch (error) {
         return sendJSON(res, error.statusCode || 400, { error: error.message });
       }
-      return sendJSON(res, 200, await syncIngest.ingest(queryWrite, device, records));
+      const result = await centralQueues.enqueueSyncBatch(device, records);
+      ensureWebhooksSchema()
+        .then(() => centralWebhooks.dispatchEvent({
+          queryRead,
+          queryWrite,
+          enqueueWebhook: centralQueues.enqueueWebhookDelivery,
+          event: 'sync.pushed',
+          payload: {
+            device_id: device.id,
+            branch_id: device.branch_id,
+            records_count: records.length,
+            tables: [...new Set(records.map((r) => r.table))],
+          },
+        }))
+        .catch(() => {});
+      return sendJSON(res, result.queued ? 202 : 200, result);
     }
 
     // -------------------------------------------------------------
@@ -413,14 +838,19 @@ const server = http.createServer(async (req, res) => {
     // database so a disabled or demoted user loses access immediately.
     let currentUser = authenticate(req);
     if (currentUser?.id) {
-      const liveUser = await queryRead(
-        'SELECT id, username, role, branch_id, is_active FROM users WHERE id = $1 LIMIT 1',
-        [currentUser.id]
-      );
-      const user = liveUser.rows[0];
-      currentUser = user && user.is_active
-        ? { id: user.id, username: user.username, role: user.role, branch_id: user.branch_id }
-        : null;
+      if (await isCentralTokenRevokedDb(currentUser.jti)) {
+        currentUser = null;
+      } else {
+        const liveUser = await queryRead(
+          'SELECT id, username, role, branch_id, is_active, password_hash FROM users WHERE id = $1 LIMIT 1',
+          [currentUser.id]
+        );
+        const user = liveUser.rows[0];
+        const passwordValid = !user?.password_hash || currentUser.pwv === passwordStamp(user);
+        currentUser = user && user.is_active && passwordValid
+          ? { id: user.id, username: user.username, role: user.role, branch_id: user.branch_id }
+          : null;
+      }
     }
 
     if (pathname === '/api/courts' && method === 'GET') {
@@ -615,7 +1045,18 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/inventory/warehouses' && method === 'GET') {
       if (!currentUser?.id) return sendJSON(res, 401, { error: 'يجب تسجيل الدخول أولاً' });
       await ensurePosSchema();
-      const branchId = Number(parsedUrl.query.branchId) || currentUser.branch_id || null;
+      const rawBranchId = parsedUrl.query.branchId;
+      let requestedBranchId = null;
+      if (rawBranchId !== undefined && rawBranchId !== null && String(rawBranchId).trim() !== '') {
+        requestedBranchId = Number(rawBranchId);
+        if (!Number.isSafeInteger(requestedBranchId) || requestedBranchId <= 0) {
+          return sendJSON(res, 400, { error: 'معرف الفرع غير صالح' });
+        }
+        if (currentUser.branch_id != null && requestedBranchId !== Number(currentUser.branch_id)) {
+          return sendJSON(res, 403, { error: 'لا يمكنك عرض مخازن فرع آخر' });
+        }
+      }
+      const branchId = requestedBranchId || currentUser.branch_id || null;
       const warehouses = await writePool.query(
         `SELECT w.*, b.name AS branch_name, b.is_active AS branch_active
          FROM warehouses w JOIN branches b ON b.id = w.branch_id
@@ -662,18 +1103,19 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/products/add' && method === 'POST') {
       if (!currentUser?.id) return sendJSON(res, 401, { error: 'يجب تسجيل الدخول أولاً' });
+      if (currentUser.role !== 'admin') return sendJSON(res, 403, { error: 'صلاحية المدير مطلوبة لإدارة المنتجات' });
       await ensurePosSchema();
+      const warehouseCheck = await resolveAuthorizedWarehouseId(currentUser, req.headers['x-branch-warehouse-id']);
+      if (!warehouseCheck.ok) return sendJSON(res, warehouseCheck.statusCode, { error: warehouseCheck.error });
       const body = await parseBody(req);
-      const requestedWarehouseId = Number(req.headers['x-branch-warehouse-id']);
       try {
         const result = await createCentralProduct({
           userId: currentUser.id,
-          warehouseId: Number.isSafeInteger(requestedWarehouseId) && requestedWarehouseId > 0
-            ? requestedWarehouseId
-            : null,
+          warehouseId: warehouseCheck.warehouseId,
           productData: body,
           variantData: body,
         });
+        centralBroadcaster.broadcast('INVENTORY_MUTATED', { reason: 'product_added' });
         return sendJSON(res, 201, result);
       } catch (error) {
         if (error instanceof PosError) return sendJSON(res, error.statusCode, { error: error.message });
@@ -683,19 +1125,24 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/products/add-variant' && method === 'POST') {
       if (!currentUser?.id) return sendJSON(res, 401, { error: 'يجب تسجيل الدخول أولاً' });
+      if (currentUser.role !== 'admin') return sendJSON(res, 403, { error: 'صلاحية المدير مطلوبة لإدارة المنتجات' });
       await ensurePosSchema();
+      const warehouseCheck = await resolveAuthorizedWarehouseId(currentUser, req.headers['x-branch-warehouse-id']);
+      if (!warehouseCheck.ok) return sendJSON(res, warehouseCheck.statusCode, { error: warehouseCheck.error });
       const body = await parseBody(req);
-      const requestedWarehouseId = Number(req.headers['x-branch-warehouse-id']);
+      const productId = Number(body.productId);
+      if (!Number.isSafeInteger(productId) || productId <= 0) {
+        return sendJSON(res, 400, { error: 'معرف المنتج غير صالح' });
+      }
       try {
         const result = await createCentralProduct({
           userId: currentUser.id,
-          warehouseId: Number.isSafeInteger(requestedWarehouseId) && requestedWarehouseId > 0
-            ? requestedWarehouseId
-            : null,
+          warehouseId: warehouseCheck.warehouseId,
           productData: {},
           variantData: body.variant,
-          productId: Number(body.productId),
+          productId,
         });
+        centralBroadcaster.broadcast('INVENTORY_MUTATED', { reason: 'variant_added', productId });
         return sendJSON(res, 201, result);
       } catch (error) {
         if (error instanceof PosError) return sendJSON(res, error.statusCode, { error: error.message });
@@ -706,7 +1153,12 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/products' && method === 'GET') {
       if (!currentUser?.id) return sendJSON(res, 401, { error: 'يجب تسجيل الدخول أولاً' });
       await ensurePosSchema();
-      const warehouseId = Number(req.headers['x-branch-warehouse-id']);
+      const warehouseCheck = await resolveAuthorizedWarehouseId(
+        currentUser,
+        req.headers['x-branch-warehouse-id'],
+        { fallbackToBranchDefault: true }
+      );
+      if (!warehouseCheck.ok) return sendJSON(res, warehouseCheck.statusCode, { error: warehouseCheck.error });
       const productResult = await writePool.query(
         `SELECT p.id, p.name, p.description, p.category_id,
            c.name AS category_name, c.name AS "categoryName", p.image_path, p.created_at,
@@ -725,7 +1177,7 @@ const server = http.createServer(async (req, res) => {
          WHERE p.is_active = TRUE
          GROUP BY p.id, c.name
          ORDER BY p.created_at DESC`,
-        [Number.isSafeInteger(warehouseId) && warehouseId > 0 ? warehouseId : null, currentUser.role]
+        [warehouseCheck.warehouseId, currentUser.role]
       );
       return sendJSON(res, 200, productResult.rows);
     }
@@ -808,12 +1260,13 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/shifts/current' && method === 'GET') {
       if (!currentUser?.id) return sendJSON(res, 401, { error: 'يجب تسجيل الدخول أولاً' });
       await ensurePosSchema();
-      const warehouseId = Number(req.headers['x-branch-warehouse-id']);
+      const warehouseCheck = await resolveAuthorizedWarehouseId(currentUser, req.headers['x-branch-warehouse-id']);
+      if (!warehouseCheck.ok) return sendJSON(res, warehouseCheck.statusCode, { error: warehouseCheck.error });
       const shiftResult = await writePool.query(
         `SELECT * FROM shifts WHERE user_id = $1 AND status = 'open'
          AND ($2::INTEGER IS NULL OR warehouse_id = $2)
          ORDER BY id DESC LIMIT 1`,
-        [currentUser.id, Number.isSafeInteger(warehouseId) && warehouseId > 0 ? warehouseId : null]
+        [currentUser.id, warehouseCheck.warehouseId]
       );
       return sendJSON(res, 200, shiftResult.rows[0] || null);
     }
@@ -878,7 +1331,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/sales/create' && method === 'POST') {
       if (!currentUser?.id) return sendJSON(res, 401, { error: 'يجب تسجيل الدخول أولاً' });
       await ensurePosSchema();
-      const body = await parseBody(req);
+      const body = parseWithZod(centralSaleCreateSchema, await parseBody(req));
       const requestedWarehouseId = Number(req.headers['x-branch-warehouse-id']);
       try {
         const result = await createCentralSale({
@@ -888,6 +1341,20 @@ const server = http.createServer(async (req, res) => {
             : null,
           saleData: body,
         });
+        ensureWebhooksSchema()
+          .then(() => centralWebhooks.dispatchEvent({
+            queryRead,
+            queryWrite,
+            enqueueWebhook: centralQueues.enqueueWebhookDelivery,
+            event: 'sale.created',
+            payload: result,
+          }))
+          .catch(() => {});
+        centralBroadcaster.broadcast('SALE_COMPLETED', {
+          saleId: result?.saleId ?? result?.sale?.id ?? result?.id ?? null,
+          totalAmount: result?.totalAmount ?? result?.sale?.total_amount ?? null,
+        });
+        centralBroadcaster.broadcast('INVENTORY_MUTATED', { reason: 'sale' });
         return sendJSON(res, 201, result);
       } catch (error) {
         if (error instanceof PosError) return sendJSON(res, error.statusCode, { error: error.message });
@@ -909,13 +1376,18 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/sales/kitchen-orders/status' && method === 'POST') {
       if (!currentUser?.id) return sendJSON(res, 401, { error: 'يجب تسجيل الدخول أولاً' });
       await ensurePosSchema();
-      const body = await parseBody(req);
+      const body = parseWithZod(centralKitchenStatusSchema, await parseBody(req));
       try {
-        return sendJSON(res, 200, await updateCentralKitchenOrderStatus({
+        const updated = await updateCentralKitchenOrderStatus({
           userId: currentUser.id,
           saleId: body.saleId,
           status: body.status,
-        }));
+        });
+        centralBroadcaster.broadcast('KITCHEN_ORDER_DISPATCHED', {
+          saleId: body.saleId,
+          status: body.status,
+        });
+        return sendJSON(res, 200, updated);
       } catch (error) {
         if (error instanceof PosError) return sendJSON(res, error.statusCode, { error: error.message });
         throw error;
@@ -927,7 +1399,7 @@ const server = http.createServer(async (req, res) => {
         return sendJSON(res, 401, { error: 'يجب تسجيل الدخول أولاً' });
       }
       const activeUser = await queryRead(
-        'SELECT id, username, role, branch_id, is_active FROM users WHERE id = $1 LIMIT 1',
+        'SELECT id, username, role, branch_id, is_active, password_hash FROM users WHERE id = $1 LIMIT 1',
         [currentUser.id]
       );
       if (!activeUser.rows.length) {
@@ -936,15 +1408,21 @@ const server = http.createServer(async (req, res) => {
       if (!activeUser.rows[0].is_active) {
         return sendJSON(res, 403, { error: 'هذا الحساب معطل حالياً' });
       }
+      const oldToken = readAuthToken(req);
+      if (oldToken) await revokeCentralToken(oldToken);
       const user = activeUser.rows[0];
-      const token = jwt.sign(
-        { id: user.id, username: user.username, role: user.role, branch_id: user.branch_id },
-        JWT_SECRET,
-        { algorithm: 'HS256', expiresIn: TOKEN_TTL }
-      );
+      const token = signCentralToken(user);
+      const userInfo = { id: user.id, username: user.username, role: user.role, branch_id: user.branch_id };
+      if (isBrowserSessionRequest(req) || !req.headers.authorization) {
+        setSessionCookie(res, token, req);
+        return sendJSON(res, 200, {
+          cookieAuth: true,
+          user: userInfo,
+        });
+      }
       return sendJSON(res, 200, {
         token,
-        user: { id: user.id, username: user.username, role: user.role, branch_id: user.branch_id },
+        user: userInfo,
       });
     }
 
@@ -1171,6 +1649,7 @@ const server = http.createServer(async (req, res) => {
           primary: dbHealth.primary,
           replica: dbHealth.replica,
         },
+        queues: await centralQueues.getHealth(),
         replicationMode: process.env.PG_REPLICA_HOST !== process.env.PGHOST ? 'Dedicated Replica' : 'Single Host Dual-Pool',
       });
     }
@@ -1191,15 +1670,14 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/admin/branches' && method === 'POST') {
-      const { name, address, phone, is_active } = await parseBody(req);
-      if (!name || !String(name).trim()) return sendJSON(res, 400, { error: 'اسم الفرع مطلوب' });
+      const { name, address, phone, is_active } = parseWithZod(centralBranchCreateSchema, await parseBody(req));
 
       try {
         const insertRes = await queryWrite(
           `INSERT INTO branches (name, address, phone, is_active)
            VALUES ($1, $2, $3, $4)
            RETURNING *`,
-          [String(name).trim(), address ? String(address).trim() : '', phone ? String(phone).trim() : '', is_active !== false]
+          [name, address ? String(address).trim() : '', phone ? String(phone).trim() : '', is_active !== false]
         );
         return sendJSON(res, 201, insertRes.rows[0]);
       } catch (err) {
@@ -1224,19 +1702,13 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/admin/users' && method === 'POST') {
-      const { username, password, role, branch_id } = await parseBody(req);
-      const cleanUsername = String(username || '').trim();
-      if (!cleanUsername) {
-        return sendJSON(res, 400, { error: 'اسم المستخدم مطلوب' });
-      }
-      if (!password || String(password).length < 6) {
-        return sendJSON(res, 400, { error: 'كلمة المرور يجب أن تكون 6 أحرف على الأقل' });
-      }
-
-      const cleanRole = ['admin', 'cashier'].includes(role) ? role : 'cashier';
+      const { username: cleanUsername, password, role: cleanRole, branch_id } = parseWithZod(
+        centralUserCreateSchema,
+        await parseBody(req)
+      );
 
       try {
-        const hash = bcrypt.hashSync(password, 10);
+        const hash = hashPassword(password);
         const insertUser = await queryWrite(
           `INSERT INTO users (username, password_hash, role, branch_id, is_active)
            VALUES ($1, $2, $3, $4, TRUE)
@@ -1265,10 +1737,7 @@ const server = http.createServer(async (req, res) => {
     }
 
     if (pathname === '/api/admin/settings' && method === 'POST') {
-      const body = await parseBody(req);
-      if (!body || typeof body !== 'object' || Array.isArray(body)) {
-        return sendJSON(res, 400, { error: 'بيانات الإعدادات غير صالحة' });
-      }
+      const body = parseWithZod(centralSettingsBodySchema, await parseBody(req));
       for (const [key, val] of Object.entries(body)) {
         await queryWrite(
           `INSERT INTO system_settings (key, value, updated_at)
@@ -1286,7 +1755,7 @@ const server = http.createServer(async (req, res) => {
     if (pathname === '/api/admin/sync-devices' && method === 'GET') {
       await ensureSyncSchema();
       const devices = await queryRead(
-        `SELECT id, branch_id, name, created_at, last_seen_at, revoked_at
+        `SELECT id, branch_id, name, created_at, last_seen_at, revoked_at, expires_at
          FROM sync_devices ORDER BY id ASC`
       );
       return sendJSON(res, 200, devices.rows);
@@ -1294,35 +1763,107 @@ const server = http.createServer(async (req, res) => {
 
     if (pathname === '/api/admin/sync-devices' && method === 'POST') {
       await ensureSyncSchema();
-      const { branch_id: branchId, name } = await parseBody(req);
-      if (!Number.isSafeInteger(Number(branchId)) || Number(branchId) <= 0) {
-        return sendJSON(res, 400, { error: 'اختر فرعًا صالحًا للجهاز' });
-      }
-      if (!name || !String(name).trim() || String(name).length > 100) {
-        return sendJSON(res, 400, { error: 'اسم الجهاز مطلوب (100 حرف كحد أقصى)' });
-      }
-      const branch = await queryRead('SELECT id FROM branches WHERE id = $1', [Number(branchId)]);
+      const { branch_id: branchId, name } = parseWithZod(centralSyncDeviceCreateSchema, await parseBody(req));
+      const branch = await queryRead('SELECT id FROM branches WHERE id = $1', [branchId]);
       if (!branch.rows.length) return sendJSON(res, 404, { error: 'الفرع غير موجود' });
       const key = syncIngest.newDeviceKey();
       const inserted = await queryWrite(
         `INSERT INTO sync_devices (branch_id, name, key_hash, created_by)
          VALUES ($1, $2, $3, $4) RETURNING id, branch_id, name, created_at`,
-        [Number(branchId), String(name).trim(), syncIngest.hashKey(key), currentUser.id]
+        [branchId, name, syncIngest.hashKey(key), currentUser.id]
       );
       return sendJSON(res, 201, { ...inserted.rows[0], key });
     }
 
+    // A synced picture by hash, for the admin/mobile app. A branch-bound user only sees their own branch's files.
+    const fileMatch = /^\/api\/admin\/sync-files\/([0-9a-f]{64})$/.exec(pathname);
+    if (fileMatch && method === 'GET') {
+      await ensureSyncSchema();
+      const file = await syncIngest.readFile(queryRead, fileMatch[1], currentUser.branch_id ?? null);
+      if (!file) return sendJSON(res, 404, { error: 'الملف غير موجود' });
+      res.writeHead(200, {
+        'Content-Type': file.mime,
+        'Content-Length': file.data.length,
+        'Cache-Control': 'private, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      return res.end(file.data);
+    }
+
+    // Set (or clear with null) the date a device's cloud subscription ends.
+    if (pathname === '/api/admin/sync-devices/subscription' && method === 'POST') {
+      await ensureSyncSchema();
+      const { id, expires_at: expiresAt } = parseWithZod(centralSyncDeviceSubscriptionSchema, await parseBody(req));
+      const updated = await queryWrite(
+        'UPDATE sync_devices SET expires_at = $2 WHERE id = $1 AND revoked_at IS NULL RETURNING id, expires_at',
+        [id, expiresAt]
+      );
+      if (!updated.rows.length) return sendJSON(res, 404, { error: 'الجهاز غير موجود أو ملغى' });
+      return sendJSON(res, 200, updated.rows[0]);
+    }
+
     if (pathname === '/api/admin/sync-devices/revoke' && method === 'POST') {
       await ensureSyncSchema();
-      const { id } = await parseBody(req);
-      if (!Number.isSafeInteger(Number(id)) || Number(id) <= 0) return sendJSON(res, 400, { error: 'معرف الجهاز غير صالح' });
+      const { id } = parseWithZod(centralIdBodySchema, await parseBody(req));
       const revoked = await queryWrite(
         `UPDATE sync_devices SET revoked_at = CURRENT_TIMESTAMP
          WHERE id = $1 AND revoked_at IS NULL RETURNING id`,
-        [Number(id)]
+        [id]
       );
       if (!revoked.rows.length) return sendJSON(res, 404, { error: 'الجهاز غير موجود أو ملغى بالفعل' });
       return sendJSON(res, 200, { success: true });
+    }
+
+    // -------------------------------------------------------------
+    // 8b. Admin - Central Outgoing Webhooks (BullMQ backed)
+    // -------------------------------------------------------------
+    if (pathname === '/api/admin/webhooks' && method === 'GET') {
+      await ensureWebhooksSchema();
+      return sendJSON(res, 200, {
+        events: centralWebhooks.CENTRAL_WEBHOOK_EVENTS,
+        webhooks: await centralWebhooks.list(queryRead),
+      });
+    }
+
+    if (pathname === '/api/admin/webhooks' && method === 'POST') {
+      await ensureWebhooksSchema();
+      const body = parseWithZod(centralWebhookCreateSchema, await parseBody(req));
+      try {
+        const created = await centralWebhooks.create(queryWrite, body);
+        return sendJSON(res, 201, created);
+      } catch (error) {
+        return sendJSON(res, error.statusCode || 400, { error: error.message });
+      }
+    }
+
+    if (pathname === '/api/admin/webhooks/update' && method === 'POST') {
+      await ensureWebhooksSchema();
+      const body = parseWithZod(centralWebhookUpdateSchema, await parseBody(req));
+      try {
+        const updated = await centralWebhooks.update(queryWrite, queryRead, body.id, body);
+        return sendJSON(res, 200, updated);
+      } catch (error) {
+        return sendJSON(res, error.statusCode || 400, { error: error.message });
+      }
+    }
+
+    if (pathname === '/api/admin/webhooks/delete' && method === 'POST') {
+      await ensureWebhooksSchema();
+      const { id } = parseWithZod(centralIdBodySchema, await parseBody(req));
+      const deleted = await centralWebhooks.remove(queryWrite, id);
+      if (!deleted) return sendJSON(res, 404, { error: 'الويب هوك غير موجود' });
+      return sendJSON(res, 200, { success: true });
+    }
+
+    if (pathname === '/api/admin/webhooks/test' && method === 'POST') {
+      await ensureWebhooksSchema();
+      const { id } = parseWithZod(centralIdBodySchema, await parseBody(req));
+      try {
+        const result = await centralWebhooks.testWebhook({ queryRead, queryWrite, id });
+        return sendJSON(res, 200, result);
+      } catch (error) {
+        return sendJSON(res, error.statusCode || 400, { error: error.message });
+      }
     }
 
     // -------------------------------------------------------------
@@ -1353,13 +1894,52 @@ const server = http.createServer(async (req, res) => {
     return sendJSON(res, 404, { error: `المسار غير موجود: [${method}] ${pathname}` });
 
   } catch (err) {
+    if (err.statusCode === 400 || err.statusCode === 413 || err.statusCode === 415) {
+      return sendJSON(res, err.statusCode, {
+        error: err.message,
+        ...(err.code ? { code: err.code } : {}),
+        ...(err.issues ? { details: err.issues } : {}),
+      });
+    }
     console.error('Server Internal Error:', err);
     return sendJSON(res, 500, { error: 'حدث خطأ غير متوقع في الخادم' });
   }
-});
+}
+
+function createCentralHttpServer(env = process.env) {
+  const sslCertPath = String(env.CENTRAL_SSL_CERT || '').trim();
+  const sslKeyPath = String(env.CENTRAL_SSL_KEY || '').trim();
+  const bindHost = String(env.CENTRAL_BIND_HOST || BIND_HOST).trim();
+  if (Boolean(sslCertPath) !== Boolean(sslKeyPath)) {
+    throw new Error('يجب تحديد كل من CENTRAL_SSL_CERT و CENTRAL_SSL_KEY معًا لتفعيل HTTPS المباشر');
+  }
+  if (env.NODE_ENV === 'production' && !isLoopbackHost(bindHost) && !sslCertPath) {
+    throw new Error('لا يُسمح بتشغيل الخادم المركزي بدون HTTPS على واجهة شبكة عامة في الإنتاج');
+  }
+  if (sslCertPath && sslKeyPath) {
+    return {
+      protocol: 'https',
+      server: https.createServer({
+        cert: fs.readFileSync(path.resolve(__dirname, sslCertPath)),
+        key: fs.readFileSync(path.resolve(__dirname, sslKeyPath)),
+        minVersion: 'TLSv1.2',
+      }, handleRequest),
+    };
+  }
+  return {
+    protocol: 'http',
+    server: http.createServer(handleRequest),
+  };
+}
+
+let server = null;
 
 async function startCentralServer() {
   try {
+    validateCentralEnv(process.env);
+    const created = createCentralHttpServer(process.env);
+    server = created.server;
+
     const health = await ensureDatabaseReady();
     console.log('✅ [PostgreSQL Central]: master connection verified', health.primary);
     if (health.replica.status === 'OK') {
@@ -1368,8 +1948,18 @@ async function startCentralServer() {
       console.warn('⚠️ [PostgreSQL Central]: replica unavailable, app will continue with primary fallback.', health.replica.error);
     }
 
+    await centralQueues.init();
+
+    // Keep idle upstream sockets alive slightly longer than Nginx's keepalive_timeout (65s)
+    server.keepAliveTimeout = 66_000;
+    server.headersTimeout = 67_000;
+
+    centralBroadcaster.attach(server, '/ws', {
+      authenticate: (req) => authenticate(req),
+    });
+
     server.listen(PORT, BIND_HOST, () => {
-      console.log(`🚀 [FOX.CLOUD Central Server]: Running on http://${BIND_HOST}:${PORT}`);
+      console.log(`🚀 [FOX.CLOUD Central Server]: Running on ${created.protocol}://${BIND_HOST}:${PORT}`);
       console.log(`📡 [Master Database]: Connected (Write Pool)`);
       console.log(`📖 [Replica Database]: ${health.replica.status === 'OK' ? 'Connected (Read Replica)' : 'Unavailable - fallback to primary enabled'}`);
     });
@@ -1380,4 +1970,32 @@ async function startCentralServer() {
   }
 }
 
-startCentralServer();
+async function shutdownCentralServer() {
+  centralBroadcaster.close();
+  await centralQueues.close();
+  if (!server) {
+    await closePools();
+    process.exit(0);
+    return;
+  }
+  server.closeIdleConnections?.();
+  server.close(async () => {
+    await closePools();
+    process.exit(0);
+  });
+}
+
+if (require.main === module) {
+  process.on('SIGINT', shutdownCentralServer);
+  process.on('SIGTERM', shutdownCentralServer);
+  startCentralServer();
+}
+
+module.exports = {
+  isLoopbackHost,
+  isHttpsRequest,
+  createCentralHttpServer,
+  handleRequest,
+  authenticate,
+  parseCookies,
+};

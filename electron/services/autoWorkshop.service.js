@@ -35,7 +35,63 @@ const NEXT = {
 const LABEL = { received: 'تم الاستلام', diagnosing: 'قيد الفحص', awaiting_approval: 'بانتظار الموافقة', in_progress: 'قيد التنفيذ', ready: 'جاهزة', delivered: 'تم التسليم', cancelled: 'ملغاة' };
 const FROZEN = ['delivered', 'cancelled']; // lines and fields can no longer change
 const DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+const DELIVERY_DT_RE = /^\d{4}-\d{2}-\d{2}(?:[T ]\d{2}:\d{2}(?::\d{2})?)?$/;
+const IDEMPOTENCY_KEY_RE = /^[A-Za-z0-9_:-]{8,128}$/;
 const todayIso = () => localIso();
+const getAllowedTransitions = (status) => [...(NEXT[status] || [])];
+
+function resolveActor(actor = null) {
+  if (actor && (actor.id !== undefined || actor.userId !== undefined || actor.name || actor.fullName || actor.username)) {
+    return {
+      id: actor.userId ?? actor.id ?? null,
+      name: (actor.fullName || actor.username || actor.name) ? String(actor.fullName || actor.username || actor.name).slice(0, 80) : null,
+      source: actor.source || 'staff',
+    };
+  }
+  try {
+    const session = auth.getCurrentSession?.();
+    if (session) {
+      return {
+        id: session.userId ?? session.id ?? null,
+        name: session.fullName || session.username || null,
+        source: 'staff',
+      };
+    }
+  } catch { /* headless or mocked test without session */ }
+  return { id: null, name: null, source: 'system' };
+}
+
+function withIdempotencyMeta(action, key, resourceId, fn) {
+  if (key === null || key === undefined || String(key).trim() === '') {
+    return { value: fn(), replayed: false };
+  }
+  const cleanKey = String(key).trim();
+  if (!IDEMPOTENCY_KEY_RE.test(cleanKey)) throw new Error('مفتاح منع التكرار غير صالح');
+  return transactionOf(db).wrap(() => {
+    const existing = repo.getIdempotencyRecord(cleanKey);
+    if (existing) {
+      if (existing.action !== action) throw new Error('مفتاح العملية مستخدم مسبقًا لإجراء مختلف');
+      return { value: existing.result_json ? JSON.parse(existing.result_json) : null, replayed: true };
+    }
+    const result = fn();
+    const resolvedId = resourceId ?? result?.id ?? result?.order?.id ?? null;
+    repo.saveIdempotencyRecord(cleanKey, action, resolvedId, JSON.stringify(result));
+    return { value: result, replayed: false };
+  })();
+}
+
+function withIdempotency(action, key, resourceId, fn) {
+  return withIdempotencyMeta(action, key, resourceId, fn).value;
+}
+
+function parseDeliveryAt(value) {
+  if (value == null || String(value).trim() === '') return null;
+  const s = String(value).trim();
+  if (!DELIVERY_DT_RE.test(s) || Number.isNaN(Date.parse(s))) {
+    throw new Error('ميعاد التسليم المتوقع غير صالح');
+  }
+  return s;
+}
 
 const text = (v, max = 500) => {
   const s = typeof v === 'string' ? v.trim() : '';
@@ -95,7 +151,11 @@ function createVehicle(data = {}) {
 function updateVehicle(id, data = {}) {
   const current = repo.getVehicle(posInt(id, 'السيارة'));
   if (!current) throw new Error('السيارة غير موجودة');
-  repo.updateVehicle(current.id, vehicleFields(data, current));
+  const expectedVersion = data.version !== undefined && data.version !== null ? posInt(data.version, 'إصدار التعديل') : null;
+  const changes = repo.updateVehicle(current.id, vehicleFields(data, current), expectedVersion);
+  if (changes !== 1) {
+    throw new Error('تم تعديل بيانات السيارة من مستخدم آخر، حدّث الصفحة وحاول مرة أخرى');
+  }
   return repo.getVehicle(current.id);
 }
 
@@ -110,23 +170,46 @@ function getVehicleHistory(id) {
   return { vehicle, orders: repo.listOrders({ vehicleId: vehicle.id }), reminders: repo.getReminders(vehicle.id), warranties: getActiveWarranties(vehicle.id) };
 }
 
-function openOrder(data = {}) {
-  const vehicle = repo.getVehicle(posInt(data.vehicle_id, 'السيارة'));
-  if (!vehicle || !vehicle.is_active) throw new Error('السيارة غير موجودة');
-  const odometer = nonNegInt(data.odometer_in, 'عداد الكيلومترات');
-  if (odometer < vehicle.odometer) {
-    throw new Error(`قراءة العداد (${odometer}) أقل من آخر قراءة مسجلة (${vehicle.odometer})`);
-  }
-  const days = data.warranty_days == null ? 0 : nonNegInt(data.warranty_days, 'مدة الضمان');
-  return transactionOf(db).wrap(() => {
-    const id = repo.insertOrder({
-      vehicle_id: vehicle.id, customer_id: vehicle.customer_id, odometer_in: odometer,
-      complaint: text(data.complaint), mechanic: text(data.mechanic, 80), warranty_days: days,
-    });
-    repo.raiseOdometer(vehicle.id, odometer);
-    repo.insertReading(vehicle.id, odometer, todayIso(), 'work_order');
-    return getOrder(id);
-  })();
+function openOrder(data = {}, actor = null) {
+  return withIdempotency('open_order', data.idempotencyKey, null, () => {
+    const vehicle = repo.getVehicle(posInt(data.vehicle_id, 'السيارة'));
+    if (!vehicle || !vehicle.is_active) throw new Error('السيارة غير موجودة');
+    const odometer = nonNegInt(data.odometer_in, 'عداد الكيلومترات');
+    if (odometer < vehicle.odometer) {
+      throw new Error(`قراءة العداد (${odometer}) أقل من آخر قراءة مسجلة (${vehicle.odometer})`);
+    }
+    const days = data.warranty_days == null ? 0 : nonNegInt(data.warranty_days, 'مدة الضمان');
+    const expectedDeliveryAt = parseDeliveryAt(data.expected_delivery_at);
+    const resolvedActor = resolveActor(actor);
+    return transactionOf(db).wrap(() => {
+      const id = repo.insertOrder({
+        vehicle_id: vehicle.id, customer_id: vehicle.customer_id, odometer_in: odometer,
+        complaint: text(data.complaint), mechanic: text(data.mechanic, 80), warranty_days: days,
+        expected_delivery_at: expectedDeliveryAt,
+      }, resolvedActor);
+      repo.raiseOdometer(vehicle.id, odometer);
+      repo.insertReading(vehicle.id, odometer, todayIso(), 'work_order');
+      return getOrder(id);
+    })();
+  });
+}
+
+function notifyTrackingChanged(orderId, { closed = false } = {}) {
+  try {
+    const tracking = require('./tracking.service');
+    if (closed) tracking.onOrderClosed?.(orderId);
+    else tracking.triggerSync?.(orderId);
+  } catch { /* tracking sync never blocks workshop actions */ }
+}
+
+function stripInternalTrackingCols(order) {
+  if (!order) return order;
+  const hasTrackingLink = Boolean(order.tracking_token_hash || order.tracking_token);
+  const safeOrder = { ...order };
+  delete safeOrder.tracking_token;
+  delete safeOrder.tracking_token_hash;
+  delete safeOrder.tracking_token_enc;
+  return { ...safeOrder, has_tracking_link: hasTrackingLink };
 }
 
 function getOrder(id) {
@@ -138,10 +221,19 @@ function getOrder(id) {
   const labor = sum('labor');
   const waiting = lines.find((l) => l.po_status === 'sent');
   const pending = waiting ? { id: waiting.parts_order_id, po_number: waiting.po_number, expected_date: waiting.po_expected_date } : null;
-  return { ...order, lines, pending_parts_order: pending, parts_total: parts, labor_total: labor, total: Math.round((parts + labor) * 100) / 100 };
+  return {
+    ...stripInternalTrackingCols(order),
+    version: order.version ?? 1,
+    status_history: repo.listStatusHistory(order.id),
+    lines,
+    pending_parts_order: pending,
+    parts_total: parts,
+    labor_total: labor,
+    total: Math.round((parts + labor) * 100) / 100,
+  };
 }
 
-const listOrders = (filters = {}) => repo.listOrders({ status: text(filters.status, 30), vehicleId: filters.vehicleId });
+const listOrders = (filters = {}) => repo.listOrders({ status: text(filters.status, 30), vehicleId: filters.vehicleId }).map(stripInternalTrackingCols);
 
 function requireEditable(id) {
   const order = repo.getOrder(posInt(id, 'أمر الشغل'));
@@ -152,34 +244,50 @@ function requireEditable(id) {
 
 function updateOrder(id, data = {}) {
   const order = requireEditable(id);
-  repo.updateOrderFields(order.id, {
-    diagnosis: text(data.diagnosis, 2000), mechanic: text(data.mechanic, 80), complaint: text(data.complaint),
+  const expectedVersion = data.version !== undefined && data.version !== null ? posInt(data.version, 'إصدار التعديل') : null;
+  const has = (k) => Object.prototype.hasOwnProperty.call(data, k);
+  const changes = repo.updateOrderFields(order.id, {
+    hasDiagnosis: has('diagnosis') ? 1 : 0,
+    diagnosis: has('diagnosis') ? text(data.diagnosis, 2000) : null,
+    hasMechanic: has('mechanic') ? 1 : 0,
+    mechanic: has('mechanic') ? text(data.mechanic, 80) : null,
+    hasComplaint: has('complaint') ? 1 : 0,
+    complaint: has('complaint') ? text(data.complaint) : null,
     warranty_days: data.warranty_days == null ? null : nonNegInt(data.warranty_days, 'مدة الضمان'),
-  });
+    hasExpectedDelivery: has('expected_delivery_at') ? 1 : 0,
+    expected_delivery_at: has('expected_delivery_at') ? parseDeliveryAt(data.expected_delivery_at) : null,
+  }, expectedVersion);
+  if (changes !== 1) {
+    throw new Error('تم تعديل أمر الشغل من مستخدم آخر، حدّث الصفحة وحاول مرة أخرى');
+  }
+  notifyTrackingChanged(order.id);
   return getOrder(order.id);
 }
 
 function addLine(orderId, data = {}) {
-  const order = requireEditable(orderId);
-  const kind = data.kind;
-  if (kind !== 'part' && kind !== 'labor') throw new Error('نوع البند لازم يكون قطعة أو مصنعية');
-  const quantity = Number(data.quantity);
-  if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('الكمية غير صالحة');
+  return withIdempotency('add_line', data.idempotencyKey, Number(orderId), () => {
+    const order = requireEditable(orderId);
+    const kind = data.kind;
+    if (kind !== 'part' && kind !== 'labor') throw new Error('نوع البند لازم يكون قطعة أو مصنعية');
+    const quantity = Number(data.quantity);
+    if (!Number.isFinite(quantity) || quantity <= 0) throw new Error('الكمية غير صالحة');
 
-  let variant = null;
-  if (kind === 'part') {
-    variant = repo.getVariantForLine(posInt(data.variant_id, 'القطعة'));
-    if (!variant) throw new Error('القطعة غير موجودة في المخزون');
-  }
-  const description = text(data.description, 200) || variant?.product_name;
-  if (!description) throw new Error('وصف البند مطلوب');
-  // Price/cost come from the catalog unless the workshop overrides the price; cost is never taken from the client.
-  const id = repo.insertLine({
-    work_order_id: order.id, kind, variant_id: variant ? variant.id : null, description, quantity,
-    unit_price: data.unit_price == null ? money(variant?.price, 'السعر') : money(data.unit_price, 'السعر'),
-    unit_cost: variant ? variant.cost_price : 0,
+    let variant = null;
+    if (kind === 'part') {
+      variant = repo.getVariantForLine(posInt(data.variant_id, 'القطعة'));
+      if (!variant) throw new Error('القطعة غير موجودة في المخزون');
+    }
+    const description = text(data.description, 200) || variant?.product_name;
+    if (!description) throw new Error('وصف البند مطلوب');
+    // Price/cost come from the catalog unless the workshop overrides the price; cost is never taken from the client.
+    const id = repo.insertLine({
+      work_order_id: order.id, kind, variant_id: variant ? variant.id : null, description, quantity,
+      unit_price: data.unit_price == null ? money(variant?.price, 'السعر') : money(data.unit_price, 'السعر'),
+      unit_cost: variant ? variant.cost_price : 0,
+    });
+    notifyTrackingChanged(order.id);
+    return { id, order: getOrder(order.id) };
   });
-  return { id, order: getOrder(order.id) };
 }
 
 function requireNotOnOpenPartsOrder(line) {
@@ -193,6 +301,7 @@ function removeLine(lineId) {
   requireEditable(line.work_order_id);
   requireNotOnOpenPartsOrder(line);
   repo.deleteLine(line.id);
+  notifyTrackingChanged(line.work_order_id);
   return getOrder(line.work_order_id);
 }
 
@@ -201,6 +310,7 @@ function setLinePrice(lineId, price) {
   if (!line) throw new Error('البند غير موجود');
   requireEditable(line.work_order_id);
   repo.setLinePrice(line.id, money(price, 'السعر'));
+  notifyTrackingChanged(line.work_order_id);
   return getOrder(line.work_order_id);
 }
 
@@ -212,28 +322,46 @@ function setLineQuantity(lineId, quantity) {
   const q = Number(quantity);
   if (!Number.isFinite(q) || q <= 0) throw new Error('الكمية غير صالحة');
   repo.setLineQuantity(line.id, q);
+  notifyTrackingChanged(line.work_order_id);
   return getOrder(line.work_order_id);
 }
 
-function setStatus(id, status) {
-  const order = repo.getOrder(posInt(id, 'أمر الشغل'));
-  if (!order) throw new Error('أمر الشغل غير موجود');
-  if (!NEXT[order.status]?.includes(status)) throw new Error('الانتقال بين الحالتين دي مش مسموح');
-  if (status === 'ready') {
-    const waiting = getOrder(order.id).pending_parts_order;
-    if (waiting) throw new Error(`بانتظار توريد القطع (${waiting.po_number}). سجّل استلامها الأول`);
-  }
-  if (status === 'cancelled') {
-    const waiting = getOrder(order.id).pending_parts_order;
-    if (waiting) throw new Error(`فيه أمر شراء قطع مفتوح (${waiting.po_number}). ألغيه أو سجّل استلامه الأول`);
-  }
-  if (status === 'delivered' && !order.sale_id) throw new Error('لازم أمر الشغل يتحصّل الأول قبل التسليم');
-  repo.setStatus(order.id, status, FROZEN.includes(status));
-  const after = getOrder(order.id);
-  if (status === 'ready') {
-    alertWorkshop({ type: 'workshop_ready', title: 'مركبة جاهزة للتسليم', message: `${carOf(after)} جاهزة. كلّم العميل ${after.customer_name}${after.customer_phone ? ` على ${after.customer_phone}` : ''}`, dedupeKey: `wo_ready:${after.id}` });
-  } else if (status === 'awaiting_approval') {
-    alertWorkshop({ type: 'workshop_approval', title: 'بانتظار موافقة العميل', message: `${after.order_number} · ${carOf(after)}: عرّف ${after.customer_name} بالتكلفة واطلب موافقته` });
+function setStatus(id, status, opts = {}) {
+  const orderId = posInt(id, 'أمر الشغل');
+  const expectedVersion = opts.version !== undefined && opts.version !== null ? posInt(opts.version, 'إصدار التعديل') : null;
+  const actor = resolveActor(opts.actor);
+
+  const { value: after, replayed } = withIdempotencyMeta('set_status', opts.idempotencyKey, orderId, () => transactionOf(db).wrap(() => {
+    const order = repo.getOrder(orderId);
+    if (!order) throw new Error('أمر الشغل غير موجود');
+    if (!NEXT[order.status]?.includes(status)) throw new Error('الانتقال بين الحالتين دي مش مسموح');
+    if (status === 'ready') {
+      const waiting = getOrder(order.id).pending_parts_order;
+      if (waiting) throw new Error(`بانتظار توريد القطع (${waiting.po_number}). سجّل استلامها الأول`);
+    }
+    if (status === 'cancelled') {
+      const waiting = getOrder(order.id).pending_parts_order;
+      if (waiting) throw new Error(`فيه أمر شراء قطع مفتوح (${waiting.po_number}). ألغيه أو سجّل استلامه الأول`);
+    }
+    if (status === 'delivered' && !order.sale_id) throw new Error('لازم أمر الشغل يتحصّل الأول قبل التسليم');
+
+    const info = repo.setStatus(order.id, status, FROZEN.includes(status), {
+      expectedVersion,
+      changedBy: actor.id,
+      changedByName: actor.name,
+      source: actor.source,
+    });
+    if (info.changes !== 1) throw new Error('الانتقال بين الحالتين دي مش مسموح');
+    return getOrder(order.id);
+  })());
+
+  if (!replayed) {
+    notifyTrackingChanged(orderId, { closed: FROZEN.includes(status) });
+    if (status === 'ready') {
+      alertWorkshop({ type: 'workshop_ready', title: 'مركبة جاهزة للتسليم', message: `${carOf(after)} جاهزة. كلّم العميل ${after.customer_name}${after.customer_phone ? ` على ${after.customer_phone}` : ''}`, dedupeKey: `wo_ready:${after.id}` });
+    } else if (status === 'awaiting_approval') {
+      alertWorkshop({ type: 'workshop_approval', title: 'بانتظار موافقة العميل', message: `${after.order_number} · ${carOf(after)}: عرّف ${after.customer_name} بالتكلفة واطلب موافقته` });
+    }
   }
   return after;
 }
@@ -304,10 +432,15 @@ function isAdmin() {
   try { auth.requireAdmin(); return true; } catch { return false; }
 }
 
-// The owner, or someone the owner gave the purchasing right: they see costs, suppliers' prices and profit.
+// The owner, or someone the owner gave workshop cost access or purchasing right: they see costs, suppliers' prices and profit.
 function canSeeCost() {
   if (isAdmin()) return true;
-  try { return Boolean(auth.hasGrantedPermission && auth.hasGrantedPermission('purchases.manage')); } catch { return false; }
+  try {
+    return Boolean(
+      auth.hasGrantedPermission
+      && (auth.hasGrantedPermission('workshop.costs') || auth.hasGrantedPermission('purchases.manage'))
+    );
+  } catch { return false; }
 }
 
 function requireCostAccess() {
@@ -383,9 +516,17 @@ function getBilling(id) {
 }
 
 // Inside the sale transaction: bill it once, then hand the car over.
-function settleOrder(orderId, saleId) {
-  markBilled(orderId, saleId);
-  repo.setStatus(orderId, 'delivered', true);
+function settleOrder(orderId, saleId, actor = null) {
+  const resolvedActor = resolveActor(actor || { source: 'billing' });
+  transactionOf(db).wrap(() => {
+    markBilled(orderId, saleId);
+    repo.setStatus(orderId, 'delivered', true, {
+      changedBy: resolvedActor.id,
+      changedByName: resolvedActor.name,
+      source: 'billing',
+    });
+  })();
+  notifyTrackingChanged(orderId, { closed: true });
 }
 
 // Called by the till inside the sale transaction (returns the number of rows it changed, so the sale stops if the order was already billed).
@@ -688,6 +829,7 @@ function saveLaborPresets(list) {
 
 module.exports = {
   getLaborPresets, saveLaborPresets, setLinePrice, getActiveWarranties, requireCostAccess, canSeeCost,
+  getAllowedTransitions, ALLOWED_STATUS_TRANSITIONS: NEXT, withIdempotency, withIdempotencyMeta, resolveActor,
   checkWorkshopAlerts,
   getWorkOrderBoard,
   checkInVehicle, getCheckIn,

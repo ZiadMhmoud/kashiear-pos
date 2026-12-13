@@ -36,6 +36,132 @@ describe('licenseClock.service', () => {
     expect(global.fetch).toHaveBeenCalledTimes(1);
   });
 
+  test('reports how far the device clock is from the server UTC (null before the first answer)', async () => {
+    expect(await licenseClock.getClockSkewMs()).toBeNull();
+    await licenseClock.getTrustedNow();
+    // The fake server says 2030; this machine is in the present, so the device looks years behind.
+    expect(await licenseClock.getClockSkewMs()).toBeLessThan(-24 * 3600 * 1000);
+    // A skew over the limit is confirmed with a fresh answer, not taken from the monotonic clock alone.
+    expect(global.fetch).toHaveBeenCalledTimes(2);
+    // Server unreachable: no verdict instead of a false alarm.
+    global.fetch = jest.fn(async () => { throw new Error('offline'); });
+    licenseClock.setAnchorStoreForTesting({ get: () => null, set: () => {} });
+    expect(await licenseClock.getClockSkewMs()).toBeNull();
+  });
+
+  describe('connection status', () => {
+    const { performance } = require('node:perf_hooks');
+    afterEach(() => jest.restoreAllMocks());
+
+    test('a failed check shows offline, and recheckIfFailed brings it back online without waiting for the cache', async () => {
+      let clock = 1_000_000;
+      jest.spyOn(performance, 'now').mockImplementation(() => clock);
+      licenseClock.setAnchorStoreForTesting({ get: () => null, set: () => {} });
+      await licenseClock.getTrustedNow(); // online, cache fresh
+      global.fetch = jest.fn(async () => { throw new Error('timeout'); });
+      clock += 16 * 60_000; // cache expired
+      await licenseClock.getTrustedNow(); // fails, falls back to the session clock
+      expect(licenseClock.getReachability()).toBe(false);
+
+      await licenseClock.recheckIfFailed(); // too soon: no request
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      clock += 11_000;
+      // The real server's clock moved on by the same 16 min 11 s (a frozen answer would count as a rollback).
+      const later = new Date(Date.parse('2030-01-02T03:04:05.000Z') + 16 * 60_000 + 11_000).toISOString();
+      global.fetch = jest.fn(signedFetch({ utc: later, trialStart: TRIAL_START }));
+      await licenseClock.recheckIfFailed();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+      expect(licenseClock.getReachability()).toBe(true);
+    });
+
+    test('recheckIfFailed does nothing when there was no failure', async () => {
+      await licenseClock.recheckIfFailed();
+      expect(global.fetch).not.toHaveBeenCalled();
+    });
+
+    test('hasNetworkAdapter ignores loopback and link-local addresses', () => {
+      const os = require('node:os');
+      const spy = jest.spyOn(os, 'networkInterfaces');
+      spy.mockReturnValue({ lo: [{ address: '127.0.0.1', internal: true }], eth: [{ address: '169.254.3.4', internal: false }, { address: 'fe80::1', internal: false }] });
+      expect(licenseClock.hasNetworkAdapter()).toBe(false);
+      spy.mockReturnValue({ eth: [{ address: '192.168.1.20', internal: false }] });
+      expect(licenseClock.hasNetworkAdapter()).toBe(true);
+      spy.mockReturnValue({});
+      expect(licenseClock.hasNetworkAdapter()).toBe(false);
+    });
+
+    test('uses Chromium net.fetch first, and the fallback gets its own deadline when that attempt fails', async () => {
+      const netSignals = [];
+      jest.doMock('electron', () => ({
+        net: { fetch: jest.fn(async (url, options) => { netSignals.push(options.signal); throw new Error('net stalled'); }) },
+      }));
+      jest.resetModules();
+      const clock = require('../../electron/services/licenseClock.service');
+      clock.setAnchorStoreForTesting({ get: () => null, set: () => {} });
+      const nodeSignals = [];
+      const answer = signedFetch({ utc: '2030-01-02T03:04:05.000Z', trialStart: TRIAL_START });
+      global.fetch = jest.fn(async (url, options) => { nodeSignals.push(options.signal); return answer(url, options); });
+
+      await expect(clock.getTrustedNow()).resolves.toBeGreaterThan(0);
+      expect(netSignals).toHaveLength(1);
+      expect(nodeSignals).toHaveLength(1);
+      expect(nodeSignals[0]).not.toBe(netSignals[0]);
+      expect(nodeSignals[0].aborted).toBe(false);
+      jest.dontMock('electron');
+    });
+  });
+
+  describe('locked after the 10 offline days', () => {
+    const DAY = 24 * 3600 * 1000;
+    let clock;
+    const lockedStore = () => {
+      const data = new Map([
+        ['license_time_anchor_server', String(Date.now() - 11 * DAY)],
+        ['license_time_anchor_wall', String(Date.now() - 11 * DAY)],
+      ]);
+      return { data, get: (k) => data.get(k) ?? null, set: (k, v) => data.set(k, v) };
+    };
+    const { performance } = require('node:perf_hooks');
+
+    beforeEach(() => {
+      clock = 1_000_000;
+      jest.spyOn(performance, 'now').mockImplementation(() => clock);
+      licenseClock.setAnchorStoreForTesting(lockedStore());
+    });
+    afterEach(() => jest.restoreAllMocks());
+
+    test('names the real network failure in the lock message', async () => {
+      global.fetch = jest.fn(async () => { throw new Error('getaddrinfo ENOTFOUND'); });
+      await expect(licenseClock.getTrustedNow()).rejects.toThrow(/10 أيام.*getaddrinfo ENOTFOUND/);
+    });
+
+    test('does not hit the dead connection on every call, only on a retry a few seconds later', async () => {
+      global.fetch = jest.fn(async () => { throw new Error('offline'); });
+      await expect(licenseClock.getTrustedNow()).rejects.toThrow();
+      await expect(licenseClock.getTrustedNow()).rejects.toThrow();
+      await expect(licenseClock.getTrustedNow()).rejects.toThrow();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+
+      clock += 6_000; // the user presses "re-check"
+      await expect(licenseClock.getTrustedNow()).rejects.toThrow();
+      expect(global.fetch).toHaveBeenCalledTimes(2);
+    });
+
+    test('unlocks as soon as the server answers, even inside the 60 s failure window', async () => {
+      global.fetch = jest.fn(async () => { throw new Error('offline'); });
+      await expect(licenseClock.getTrustedNow()).rejects.toThrow();
+
+      clock += 6_000;
+      global.fetch = jest.fn(signedFetch({ utc: '2030-01-02T03:04:05.000Z', trialStart: TRIAL_START }));
+      await expect(licenseClock.getTrustedNow()).resolves.toBeGreaterThanOrEqual(Date.parse('2030-01-02T03:04:05.000Z'));
+      expect(licenseClock.getReachability()).toBe(true);
+      // and the 10-day counter restarted, so the next calls need no server
+      await licenseClock.getTrustedNow();
+      expect(global.fetch).toHaveBeenCalledTimes(1);
+    });
+  });
+
   test('sends this device and a fresh nonce, and saves the server trial start', async () => {
     const store = { data: new Map(), get: jest.fn(() => null), set: jest.fn((k, v) => store.data.set(k, v)) };
     licenseClock.setAnchorStoreForTesting(store);
@@ -184,13 +310,13 @@ describe('licenseClock.service', () => {
       expect(store.data.get('license_time_last_seen_wall')).toBe(String(WALL_AT_SYNC));
     });
 
-    test('keeps working offline after a restart within the grace period', async () => {
+    test('keeps working offline after a restart within the 10-day grace period', async () => {
       store = anchoredStore();
       licenseClock.setAnchorStoreForTesting(store);
       global.fetch.mockRejectedValue(new Error('getaddrinfo ENOTFOUND'));
-      wallNow = WALL_AT_SYNC + 3 * DAY;
+      wallNow = WALL_AT_SYNC + 9 * DAY;
 
-      await expect(licenseClock.getTrustedNow()).resolves.toBe(SERVER_TIME + 3 * DAY);
+      await expect(licenseClock.getTrustedNow()).resolves.toBe(SERVER_TIME + 9 * DAY);
       expect(store.data.get('license_time_last_seen_wall')).toBe(String(wallNow));
     });
 
@@ -203,11 +329,11 @@ describe('licenseClock.service', () => {
       await expect(licenseClock.getTrustedNow()).resolves.toBe(SERVER_TIME + DAY);
     });
 
-    test('blocks once the offline grace period is used up', async () => {
+    test('blocks once the 10-day offline grace period is used up', async () => {
       store = anchoredStore();
       licenseClock.setAnchorStoreForTesting(store);
       global.fetch.mockRejectedValue(new Error('offline'));
-      wallNow = WALL_AT_SYNC + 8 * DAY;
+      wallNow = WALL_AT_SYNC + 11 * DAY;
 
       await expect(licenseClock.getTrustedNow()).rejects.toThrow('اتصل بالإنترنت');
     });
@@ -223,7 +349,7 @@ describe('licenseClock.service', () => {
 
     test('a frozen wall clock cannot stop time: app running time still counts', async () => {
       store = anchoredStore();
-      store.data.set('license_time_offline_runtime', String(8 * DAY));
+      store.data.set('license_time_offline_runtime', String(11 * DAY));
       licenseClock.setAnchorStoreForTesting(store);
       global.fetch.mockRejectedValue(new Error('offline'));
       wallNow = WALL_AT_SYNC + 1000; // clock held at the moment of the last check

@@ -139,4 +139,48 @@ describe('LanEventBroadcaster (Multi-Terminal Real-Time WebSocket Engine)', () =
       }, 50);
     });
   });
+
+  it('rejects unauthenticated clients with 401 when authenticate is provided and accepts valid Bearer tokens', (done) => {
+    broadcaster.attach(server, '/ws', {
+      authenticate: (req) => (req.headers.authorization === 'Bearer valid-ws-token' ? { id: 7, role: 'cashier' } : null),
+    });
+
+    const unauth = new WebSocket(`ws://127.0.0.1:${port}/ws`);
+    unauth.on('unexpected-response', (_req, res) => {
+      expect(res.statusCode).toBe(401);
+      res.resume();
+      expect(broadcaster.getStatus().clientCount).toBe(0);
+
+      const authed = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+        headers: { Authorization: 'Bearer valid-ws-token' },
+      });
+      authed.on('message', (raw) => {
+        const msg = JSON.parse(raw.toString('utf8'));
+        if (msg.type === 'CONNECTION_ESTABLISHED') {
+          expect(broadcaster.getStatus().clientCount).toBe(1);
+          authed.close();
+          done();
+        }
+      });
+    });
+  });
+
+  it('blocks Cross-Site WebSocket Hijacking (untrusted Origin or cookie + Origin: null) with 403', (done) => {
+    const evil = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+      headers: { Origin: 'https://evil.example' },
+    });
+    evil.on('unexpected-response', (_req, res) => {
+      expect(res.statusCode).toBe(403);
+      res.resume();
+
+      const sandboxedCookie = new WebSocket(`ws://127.0.0.1:${port}/ws`, {
+        headers: { Origin: 'null', Cookie: 'fox_session=abc' },
+      });
+      sandboxedCookie.on('unexpected-response', (_req2, res2) => {
+        expect(res2.statusCode).toBe(403);
+        res2.resume();
+        done();
+      });
+    });
+  });
 });

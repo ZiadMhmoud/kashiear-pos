@@ -7,6 +7,7 @@ const productEditUnlock = require('../services/productEditUnlock.service');
 const authService = require('../services/auth.service');
 const { getAllCategories } = require('../services/categories.service');
 const { safeHandle } = require('./safeHandle');
+const { readValidatedFile } = require('../security/uploadValidation');
 const {
   addProductVariantSchema,
   addProductWithVariantSchema,
@@ -19,6 +20,7 @@ const {
 
 // مجلد حفظ الصور داخل userData (آمن ولا يتأثر بحذف الملفات الأصلية)
 const imagesDir = path.join(app.getPath('userData'), 'images');
+const MAX_PRODUCT_IMAGE_SIZE = 5 * 1024 * 1024;
 if (!fs.existsSync(imagesDir)) {
   fs.mkdirSync(imagesDir, { recursive: true });
 }
@@ -28,10 +30,14 @@ if (!fs.existsSync(imagesDir)) {
  * بيرجع المسار الجديد الآمن
  */
 function copyImageToSafe(originalPath) {
-  const ext = path.extname(originalPath);
+  const ext = path.extname(originalPath).toLowerCase();
+  const image = readValidatedFile(originalPath, {
+    maxBytes: MAX_PRODUCT_IMAGE_SIZE,
+    allowedExtensions: ['.jpg', '.jpeg', '.png', '.webp'],
+  });
   const uniqueName = `${Date.now()}-${crypto.randomBytes(4).toString('hex')}${ext}`;
   const destPath = path.join(imagesDir, uniqueName);
-  fs.copyFileSync(originalPath, destPath);
+  fs.writeFileSync(destPath, image, { flag: 'wx', mode: 0o600 });
   return destPath;
 }
 

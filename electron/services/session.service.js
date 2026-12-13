@@ -191,6 +191,18 @@ function invalidateToken(token) {
 }
 
 /**
+ * Revoke the active live session and clear the single-device lock for a user
+ * (used when an admin disables, removes, or resets the password of an account).
+ */
+function invalidateUser(userId) {
+  const live = _live.get(userId);
+  if (live?.jti) {
+    revoke({ jti: live.jti });
+  }
+  _live.delete(userId);
+}
+
+/**
  * Issue a fresh token carrying the same user payload.
  * The old token is revoked after a short grace period.
  */
@@ -228,6 +240,7 @@ module.exports = {
   generateToken,
   verifyToken,
   invalidateToken,
+  invalidateUser,
   refreshToken,
   getTokenTTL,
   rotateSecret,

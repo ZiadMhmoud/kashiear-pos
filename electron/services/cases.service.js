@@ -2,6 +2,7 @@ const { localTimestamp, addDaysIso } = require('../utils/localDate');
 const LegalIntelligenceEngine = require('./intelligence/LegalIntelligenceEngine');
 const casesRepo = require('../repositories/cases.repository');
 const caseDocumentsService = require('./caseDocuments.service');
+const caseAccess = require('./caseAccess.service');
 const NotificationsService = require('./notifications.service');
 const { isCourtId } = require('../validators/courts');
 const customersRepo = require('../repositories/customers.repository');
@@ -17,7 +18,11 @@ const legalClientInteractionsRepo = require('../repositories/legalClientInteract
 // ==========================================
 
 function getAllCases(filters) {
-  return casesRepo.getAllCases(filters);
+  const scopedFilters = { ...(filters || {}) };
+  const visibleTo = caseAccess.visibility();
+  if (visibleTo) scopedFilters.visible_to = visibleTo;
+  else delete scopedFilters.visible_to;
+  return casesRepo.getAllCases(scopedFilters);
 }
 
 function getCaseLawyers() {
@@ -26,12 +31,14 @@ function getCaseLawyers() {
 
 function getCaseById(id) {
   if (!id) throw new Error('معرف القضية مطلوب');
+  caseAccess.assertCaseAccess(id);
   const legalCase = casesRepo.getCaseById(id);
   if (!legalCase) throw new Error('ملف القضية غير موجود');
   return legalCase;
 }
 
 function createCase(data) {
+  const visibility = caseAccess.visibility();
   if (!data.case_number?.trim()) {
     throw new Error('رقم القضية مطلوب');
   }
@@ -62,7 +69,7 @@ function createCase(data) {
   }
 
   assertNoConflict(data);
-  return casesRepo.createCase(data);
+  return casesRepo.createCase(visibility ? { ...data, assigned_lawyer_id: visibility.userId } : data);
 }
 
 // Opening a file against a current or former client (or for someone the office is already against) needs a conscious yes.
@@ -83,10 +90,11 @@ function assertNoConflict(data, excludeCaseId = null) {
 }
 
 function updateCase(id, data) {
+  if (!id) throw new Error('معرف القضية مطلوب');
+  caseAccess.assertCaseAccess(id);
   if (Object.hasOwn(data, 'paid_amount')) {
     throw new Error('يتم تعديل المسدد من الأتعاب عبر سجل الحركات المالية');
   }
-  if (!id) throw new Error('معرف القضية مطلوب');
   if (Object.hasOwn(data, 'contract_amount')
     && (!Number.isFinite(Number(data.contract_amount || 0)) || Number(data.contract_amount || 0) < 0)) {
     throw new Error('إجمالي أتعاب العقد غير صالح');
@@ -129,22 +137,29 @@ function updateCase(id, data) {
 
 function deleteCase(id) {
   if (!id) throw new Error('معرف القضية مطلوب');
+  caseAccess.assertCaseAccess(id);
   return casesRepo.deleteCase(id);
 }
 
 function getCaseStatusCounts(filters) {
-  return casesRepo.getCaseStatusCounts(filters || {});
+  const scopedFilters = { ...(filters || {}) };
+  const visibleTo = caseAccess.visibility();
+  if (visibleTo) scopedFilters.visible_to = visibleTo;
+  else delete scopedFilters.visible_to;
+  return casesRepo.getCaseStatusCounts(scopedFilters);
 }
 
-function getCasesSummaryStats(visibleTo = null) {
-  return casesRepo.getCasesSummaryStats(visibleTo);
+function getCasesSummaryStats() {
+  return casesRepo.getCasesSummaryStats(caseAccess.visibility());
 }
 
 function getCasesByClientId(clientId) {
   if (!Number.isSafeInteger(Number(clientId)) || Number(clientId) <= 0) {
     throw new Error('معرف الموكل غير صالح');
   }
-  return casesRepo.getCasesByClientId(Number(clientId));
+  const rows = casesRepo.getCasesByClientId(Number(clientId));
+  const allowed = caseAccess.allowedCaseIds();
+  return allowed ? rows.filter((row) => allowed.has(row.id)) : rows;
 }
 
 function getLegalClientInteractions(customerId) {
@@ -720,6 +735,7 @@ function getCaseFinancialBreakdown(caseId) {
 
 function getDocumentsByCaseId(caseId) {
   if (!caseId) throw new Error('معرف القضية مطلوب');
+  caseAccess.assertCaseAccess(caseId);
   return casesRepo.getDocumentsByCaseId(caseId);
 }
 

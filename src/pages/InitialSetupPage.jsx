@@ -1,4 +1,4 @@
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { useUser } from '../contexts/UserContext.jsx';
 import { useBusinessProfile } from '../contexts/BusinessProfileContext.jsx';
 import foxLogo from '../assets/fox-logo.png';
@@ -8,15 +8,31 @@ import CatalogPreviewStep from '../components/onboarding/CatalogPreviewStep.jsx'
 import ProvisioningStep from '../components/onboarding/ProvisioningStep.jsx';
 import LaunchSuccessStep from '../components/onboarding/LaunchSuccessStep.jsx';
 import * as settingsApi from '../api/settings.js';
+import eula from '../../shared/eula.json';
+import policy from '../../shared/privacyPolicy.json';
+import LegalDocumentText from '../components/LegalDocumentText.jsx';
 import '../components/onboarding/OnboardingWizard.css';
 import './InitialSetupPage.css';
 
-
+const EULA_VALUES = {
+  product_name: eula.productName,
+  vendor_name: eula.vendor.name,
+  vendor_phone: eula.vendor.phone,
+  vendor_email: eula.vendor.email,
+  vendor_address: eula.vendor.address,
+};
 
 export default function InitialSetupPage() {
-  const { createInitialAdmin, completeInitialSetup, setSetupRequired } = useUser();
+  const {
+    createInitialAdmin,
+    completeInitialSetup,
+    setSetupRequired,
+    login,
+    currentUser,
+    setupStatus,
+  } = useUser();
   const { refreshConfiguration } = useBusinessProfile();
-  const [businessName, setBusinessName] = useState('');
+  const [businessName, setBusinessName] = useState(() => setupStatus?.storeName || '');
   const [fullName, setFullName] = useState('');
   const [username, setUsername] = useState('');
   const [password, setPassword] = useState('');
@@ -24,19 +40,40 @@ export default function InitialSetupPage() {
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [showPassword, setShowPassword] = useState(false);
+  const [resumeUsername, setResumeUsername] = useState('');
+  const [resumePassword, setResumePassword] = useState('');
   const [error, setError] = useState('');
   const [loading, setLoading] = useState(false);
 
-  // Steps: 'form' -> 'recovery_key' -> 'sector'
-  const [step, setStep] = useState('form');
-  const [createdUser, setCreatedUser] = useState(null);
+  // Steps: 'form' -> 'recovery_key' -> 'sector' (or 'resume_login' -> 'sector' after power cut)
+  const [step, setStep] = useState(() => {
+    if (setupStatus?.hasAdmin) return currentUser ? 'sector' : 'resume_login';
+    return 'form';
+  });
+  const [legalDoc, setLegalDoc] = useState('terms');
+  const [createdUser, setCreatedUser] = useState(() => currentUser || null);
   const [recoveryKey, setRecoveryKey] = useState('');
   const [copiedKey, setCopiedKey] = useState(false);
   const [confirmedSaved, setConfirmedSaved] = useState(false);
-  const [selectedSector, setSelectedSector] = useState('');
+  const [selectedSector, setSelectedSector] = useState(() => setupStatus?.selectedSector || '');
   const [customSectorName, setCustomSectorName] = useState('');
   const [customizedCatalogData, setCustomizedCatalogData] = useState(null);
   const [provisionSummary, setProvisionSummary] = useState(null);
+
+  useEffect(() => {
+    if (!setupStatus?.hasAdmin) return;
+    if (setupStatus.storeName && !businessName) {
+      setBusinessName(setupStatus.storeName);
+    }
+    if (step === 'form' || step === 'resume_login') {
+      if (currentUser) {
+        setCreatedUser((prev) => prev || currentUser);
+        setStep('sector');
+      } else if (step === 'form') {
+        setStep('resume_login');
+      }
+    }
+  }, [setupStatus, currentUser, step, businessName]);
 
   async function handleSubmit(event) {
     event.preventDefault();
@@ -149,12 +186,36 @@ export default function InitialSetupPage() {
     setStep('launch');
   }
 
+  async function handleResumeLogin(event) {
+    event.preventDefault();
+    setError('');
+    if (!resumeUsername.trim() || !resumePassword) {
+      setError('يرجى إدخال اسم المستخدم وكلمة المرور');
+      return;
+    }
+    setLoading(true);
+    try {
+      const user = await login(resumeUsername.trim(), resumePassword);
+      if (user?.role !== 'admin' && !user?.permissions?.includes('*')) {
+        setError('استكمال التهيئة متاح لحساب مدير النظام فقط');
+        return;
+      }
+      setCreatedUser(user);
+      setResumePassword('');
+      setStep('sector');
+    } catch (err) {
+      setError(err.message || 'اسم المستخدم أو كلمة المرور غير صحيحة');
+    } finally {
+      setLoading(false);
+    }
+  }
+
   async function handleFinalAppLaunch() {
     setLoading(true);
     setError('');
     try {
       await refreshConfiguration();
-      completeInitialSetup(createdUser);
+      completeInitialSetup(createdUser || currentUser);
     } catch (err) {
       setError(err.message || 'تعذر استكمال تشغيل النظام');
     } finally {
@@ -162,13 +223,24 @@ export default function InitialSetupPage() {
     }
   }
 
+  function openLegal(doc) {
+    setLegalDoc(doc);
+    setStep('legal');
+  }
+
+  const privacyValues = {
+    store_name: businessName.trim() || 'اسم المنشأة',
+    store_phone: phone.trim() || '(رقم التليفون)',
+    store_address: '(العنوان)',
+  };
+
   return (
     <div className="launch-container">
       {/* Ambient background glow */}
       <div className="launch-bg-glow" />
 
       {/* Main Glass Card */}
-      <div className={`launch-card ${step !== 'form' && step !== 'recovery_key' ? 'launch-card-wide' : ''}`}>
+      <div className={`launch-card ${step !== 'form' && step !== 'resume_login' && step !== 'recovery_key' ? 'launch-card-wide' : ''}`}>
 
         {/* Brand Header */}
         <div className="launch-header">
@@ -180,11 +252,13 @@ export default function InitialSetupPage() {
           </h1>
           <p className="launch-subtitle">
             {step === 'form' && 'إعداد النظام لأول مرة • إطلاق نشاطك وإدارته باحترافية'}
+            {step === 'resume_login' && 'استكمال تهيئة النظام • سجّل الدخول بحساب المدير لاختيار المجال'}
             {step === 'recovery_key' && 'مفتاح الاسترداد الذهبي للطوارئ'}
             {step === 'sector' && 'معالج التهيئة الذكي • اختر مجال وطبيعة نشاطك'}
             {step === 'catalog' && (selectedSector === 'law_firm' ? 'معالج التهيئة الذكي • التخصصات القضائية ولائحة الأتعاب' : 'معالج التهيئة الذكي • الإعداد الجاهز ولائحة الأسعار')}
             {step === 'provisioning' && 'معالج التهيئة الذكي • جاري تجهيز وضبط النظام...'}
             {step === 'launch' && 'مبروك! اكتملت تهيئة النظام بنجاح'}
+            {step === 'legal' && (legalDoc === 'terms' ? 'اقرأ شروط الاستخدام قبل إنشاء حسابك' : 'اقرأ سياسة الخصوصية قبل إنشاء حسابك')}
           </p>
         </div>
 
@@ -222,6 +296,48 @@ export default function InitialSetupPage() {
           <div className="launch-divider">
             <span>{step === 'form' ? 'بيانات المنشأة والمسؤول' : 'حماية الحساب'}</span>
           </div>
+        )}
+
+        {/* RESUME AFTER INTERRUPTION: Admin already exists, sector/data incomplete */}
+        {step === 'resume_login' && (
+          <form className="launch-form" onSubmit={handleResumeLogin}>
+            <div className="launch-terms" style={{ textAlign: 'right', marginBottom: '14px' }}>
+              تم إنشاء حساب المدير مسبقاً، لكن لم تكتمل خطوة اختيار النشاط وتجهيز البيانات في قاعدة البيانات. سجّل الدخول بحساب المدير لاستكمال التهيئة.
+            </div>
+            <div className="launch-field">
+              <label className="launch-label" htmlFor="resume-admin-username">
+                اسم مستخدم المدير
+              </label>
+              <input
+                id="resume-admin-username"
+                type="text"
+                className="launch-input"
+                placeholder="أدخل اسم مستخدم المدير"
+                value={resumeUsername}
+                onChange={(e) => setResumeUsername(e.target.value)}
+                autoFocus
+                required
+              />
+            </div>
+            <div className="launch-field">
+              <label className="launch-label" htmlFor="resume-admin-password">
+                كلمة المرور
+              </label>
+              <input
+                id="resume-admin-password"
+                type="password"
+                className="launch-input"
+                placeholder="أدخل كلمة المرور"
+                value={resumePassword}
+                onChange={(e) => setResumePassword(e.target.value)}
+                required
+              />
+            </div>
+            {error && <div className="launch-error-banner">{error}</div>}
+            <button type="submit" className="launch-btn" disabled={loading}>
+              {loading ? 'جاري التحقق...' : 'متابعة لاختيار قطاع النشاط'}
+            </button>
+          </form>
         )}
 
         {/* STEP 1: Main Reference Form */}
@@ -374,8 +490,8 @@ export default function InitialSetupPage() {
             {/* Terms notice */}
             <p className="launch-terms">
               بإنشاء حسابك وتفعيل النظام، أنت توافق على{' '}
-              <span className="launch-terms-link">شروط الاستخدام</span> و{' '}
-              <span className="launch-terms-link">سياسة الخصوصية</span>.
+              <button type="button" className="launch-terms-link" onClick={() => openLegal('terms')}>شروط الاستخدام</button> و{' '}
+              <button type="button" className="launch-terms-link" onClick={() => openLegal('privacy')}>سياسة الخصوصية</button>.
             </p>
 
             {/* Error message */}
@@ -404,6 +520,32 @@ export default function InitialSetupPage() {
               </button>
             </div>
           </form>
+        )}
+
+        {/* Terms of use / privacy policy: read-only page, the typed form data stays in state while it is open */}
+        {step === 'legal' && (
+          <div className="launch-legal">
+            <h2 className="launch-legal-title">{legalDoc === 'terms' ? eula.title : 'سياسة الخصوصية'}</h2>
+            <p className="launch-legal-meta">
+              {legalDoc === 'terms'
+                ? `نسخة ${eula.version} · آخر تحديث ${eula.updatedAt}`
+                : `${policy.law} · نسخة ${policy.version} · آخر تحديث ${policy.updatedAt}`}
+            </p>
+            <div className="launch-legal-body">
+              <LegalDocumentText
+                sections={legalDoc === 'terms' ? eula.sections : policy.sections}
+                values={legalDoc === 'terms' ? EULA_VALUES : privacyValues}
+              />
+            </div>
+            <div className="launch-legal-actions">
+              <button type="button" className="launch-btn" onClick={() => setStep('form')}>
+                رجوع لإنشاء الحساب
+              </button>
+              <button type="button" className="launch-signin-btn" onClick={() => setSetupRequired(false)}>
+                العودة لتسجيل الدخول (Sign In)
+              </button>
+            </div>
+          </div>
         )}
 
         {/* STEP 2: Recovery Golden Key */}

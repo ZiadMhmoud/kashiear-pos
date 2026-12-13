@@ -56,7 +56,7 @@ function receive(raw, defaultSource = 'manual') {
   if (created) {
     try {
       require('./notifications.service').notify({
-        type: 'delivery_order', title: 'طلب توصيل جديد', message: `${o.source} #${o.externalId}${o.name ? ` · ${o.name}` : ''}`, dedupeKey: `delivery:${row.id}`,
+        type: 'delivery_order', title: 'طلب توصيل جديد', message: `${o.source} #${o.externalId}${o.name ? ` · ${o.name}` : ''}`, linkPage: 'delivery-inbox', dedupeKey: `delivery:${row.id}`,
       });
     } catch { /* a missing notification never blocks the order */ }
   }

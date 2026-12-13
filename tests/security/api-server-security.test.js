@@ -19,7 +19,7 @@ describe('api-server.js Production & JWT Security Tests', () => {
     try {
       const resilienceService = require('../../electron/services/resilience.service');
       await resilienceService.shutdownSystemBackbone();
-    } catch {}
+    } catch { /* ignore shutdown error */ }
     if (server) {
       await new Promise((resolve) => server.close(resolve));
     }
@@ -46,11 +46,23 @@ describe('api-server.js Production & JWT Security Tests', () => {
     expect(body.error).toContain('رمز الدخول');
   });
 
-  it('allows GET to /api/csrf-token without Bearer token', async () => {
+  it('allows GET to /api/csrf-token without Bearer token and includes Helmet security headers', async () => {
     const res = await fetch(`${baseUrl}/api/csrf-token`);
     expect(res.status).toBe(200);
     const body = await res.json();
     expect(body).toHaveProperty('csrfToken');
+    expect(res.headers.get('x-content-type-options')).toBe('nosniff');
+    expect(res.headers.get('x-frame-options')).toBe('DENY');
+    expect(res.headers.get('content-security-policy')).toBe("default-src 'none';frame-ancestors 'none'");
+    expect(res.headers.get('cross-origin-opener-policy')).toBe('same-origin');
+    expect(res.headers.get('cross-origin-resource-policy')).toBe('same-origin');
+    expect(res.headers.get('origin-agent-cluster')).toBe('?1');
+    expect(res.headers.get('referrer-policy')).toBe('no-referrer');
+    expect(res.headers.get('x-dns-prefetch-control')).toBe('off');
+    expect(res.headers.get('x-download-options')).toBe('noopen');
+    expect(res.headers.get('x-permitted-cross-domain-policies')).toBe('none');
+    expect(res.headers.get('x-xss-protection')).toBe('0');
+    expect(res.headers.get('x-powered-by')).toBeNull();
   });
 
   it('strictly validates Bearer token on protected routes', async () => {
@@ -60,6 +72,35 @@ describe('api-server.js Production & JWT Security Tests', () => {
       },
     });
     expect(res.status).toBe(401);
+  });
+
+  it('rejects form-urlencoded and non-JSON mutating requests with 415', async () => {
+    const csrfRes = await fetch(`${baseUrl}/api/csrf-token`);
+    const { csrfToken } = await csrfRes.json();
+
+    const formRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/x-www-form-urlencoded',
+        'X-CSRF-Token': csrfToken,
+      },
+      body: 'username=admin&password=123',
+    });
+    expect(formRes.status).toBe(415);
+  });
+
+  it('enforces strict CSRF token on non-Bearer POST requests (rejects X-Requested-With bypass)', async () => {
+    const bypassRes = await fetch(`${baseUrl}/api/auth/login`, {
+      method: 'POST',
+      headers: {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      },
+      body: JSON.stringify({ username: 'admin', password: '123' }),
+    });
+    expect(bypassRes.status).toBe(403);
+    const body = await bypassRes.json();
+    expect(body.code).toBe('CSRF_TOKEN_REQUIRED');
   });
 
   it('exits with status 1 and blocks port binding when executed directly in NODE_ENV=production', () => {

@@ -1,8 +1,13 @@
 const express = require('express');
 const router = express.Router();
 const salesService = require('../electron/services/sales.service');
+const {
+  validateExpress,
+  saleCreateBodySchema,
+  idParamSchema,
+} = require('../electron/validators/zod');
 
-router.post('/sales', (req, res, next) => {
+router.post('/sales', validateExpress({ body: saleCreateBodySchema }), (req, res, next) => {
   try {
     const idempotencyKey = req.headers['idempotency-key'] || req.headers['x-idempotency-key'] || req.body?.idempotencyKey;
     const result = salesService.createSale({ ...req.body, idempotencyKey });
@@ -18,13 +23,9 @@ router.post('/sales', (req, res, next) => {
   }
 });
 
-router.get('/sales/:id', (req, res, next) => {
+router.get('/sales/:id', validateExpress({ params: idParamSchema }), (req, res, next) => {
   try {
-    const saleId = Number(req.params.id);
-    if (isNaN(saleId)) {
-      return res.status(400).json({ error: 'معرف البيع غير صالح' });
-    }
-    const sale = salesService.getSaleById(saleId);
+    const sale = salesService.getSaleById(req.params.id);
     if (!sale) {
       return res.status(404).json({ error: 'Sale not found' });
     }

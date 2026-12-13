@@ -1,6 +1,7 @@
 const { logError } = require('./logger.service');
 const crypto = require('node:crypto');
 const repo = require('../repositories/webhooks.repository');
+const { assertPublicHttpsUrl, safeHttpsPost, BLOCKED_MESSAGE } = require('../security/safeUrl');
 
 const WEBHOOK_EVENTS = ['sale.created', 'return.processed', 'customer.created'];
 const DELIVERY_TIMEOUT_MS = 10000;
@@ -23,6 +24,17 @@ function clean(data) {
   return { name, url, events, is_active: data?.is_active !== false };
 }
 
+// Same checks as clean() plus the internal-address guard, so a bad URL is refused when saved, not only when sent.
+async function cleanChecked(data) {
+  const hook = clean(data);
+  try {
+    await assertPublicHttpsUrl(hook.url);
+  } catch (e) {
+    throw new Error(e.code ? 'تعذر الوصول لعنوان الرابط' : e.message);
+  }
+  return hook;
+}
+
 function sign(secret, body) {
   return `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
 }
@@ -30,27 +42,37 @@ function sign(secret, body) {
 // One signed POST of an already built body; the result is stored on the row so the page shows the last delivery.
 // retry = worth sending again later (no connection, timeout, 5xx, 429); a 4xx is the receiver refusing it.
 async function send(hook, event, body) {
-  // Hooks saved before HTTPS became mandatory are refused too; the user must edit them to an https:// address.
-  if (!String(hook.url).startsWith('https://')) {
-    const error = 'الرابط لازم يكون https';
+  // Hooks saved before HTTPS (or this internal-address check) became mandatory are refused too; the user must edit them.
+  try {
+    await assertPublicHttpsUrl(hook.url);
+  } catch (e) {
+    // A DNS hiccup is worth retrying; a refused URL never is.
+    const refused = !e.code;
+    const error = refused ? e.message : 'تعذر الوصول لعنوان الرابط';
     repo.recordDelivery(hook.id, null, error);
-    return { ok: false, status: null, error, retry: false };
+    return { ok: false, status: null, error, retry: !refused };
   }
   try {
-    const response = await fetch(hook.url, {
-      method: 'POST',
+    // No redirects and a connect-time address check: a public host cannot bounce or rebind the request to an internal one.
+    const response = await safeHttpsPost(hook.url, {
       headers: {
         'Content-Type': 'application/json',
         'X-Fox-Event': event,
         'X-Fox-Signature': sign(hook.secret, body),
       },
       body,
-      signal: AbortSignal.timeout(DELIVERY_TIMEOUT_MS),
+      timeoutMs: DELIVERY_TIMEOUT_MS,
     });
     repo.recordDelivery(hook.id, response.status, response.ok ? null : `HTTP ${response.status}`);
     return { ok: response.ok, status: response.status, retry: response.status >= 500 || response.status === 429 };
   } catch (error) {
-    const message = error?.name === 'TimeoutError' ? 'انتهت مهلة الاتصال' : (error?.message || 'فشل الاتصال');
+    if (error?.code === 'EBLOCKED') { // the host resolved to an internal address at connect time (rebinding)
+      repo.recordDelivery(hook.id, null, BLOCKED_MESSAGE);
+      return { ok: false, status: null, error: BLOCKED_MESSAGE, retry: false };
+    }
+    // The raw error can name internal hosts/ports, so the row (shown on screen) gets a fixed message; the detail goes to the log.
+    logError('[webhooks] فشل الإرسال:', error?.message);
+    const message = error?.name === 'TimeoutError' ? 'انتهت مهلة الاتصال' : 'فشل الاتصال';
     repo.recordDelivery(hook.id, null, message);
     return { ok: false, status: null, error: message, retry: true };
   }
@@ -98,10 +120,10 @@ module.exports = {
   dispatch,
   retryPending,
   list: () => repo.listWebhooks(),
-  create: (data) => repo.createWebhook({ ...clean(data), secret: `whsec_${crypto.randomBytes(24).toString('hex')}` }),
-  update: (id, data) => {
+  create: async (data) => repo.createWebhook({ ...(await cleanChecked(data)), secret: `whsec_${crypto.randomBytes(24).toString('hex')}` }),
+  update: async (id, data) => {
     if (!repo.getWebhook(id)) throw new Error('الويب هوك غير موجود');
-    return repo.updateWebhook(id, clean(data));
+    return repo.updateWebhook(id, await cleanChecked(data));
   },
   remove: (id) => repo.deleteWebhook(id),
   test: async (id) => {

@@ -1,5 +1,5 @@
 import { useEffect, useState } from 'react';
-import { configureCloudSync, getCloudSyncStatus, syncCloudNow } from '../../api/settings.js';
+import { configureCloudSync, getCloudSyncStatus, inspectCloudCertificate, restoreCloudData, setCloudSyncPin, syncCloudNow } from '../../api/settings.js';
 import { normalizeErrorMessage } from '../../utils/normalizeError.js';
 
 const formatTime = (iso) => (iso ? new Date(iso).toLocaleString('ar-EG') : '—');
@@ -87,6 +87,39 @@ export default function CloudSyncSettingsCard() {
           onClick={() => run(() => configureCloudSync(null), 'تم إيقاف الربط')}
         >
           إيقاف الربط
+        </button>
+        <button
+          type="button"
+          className="secondary-btn"
+          disabled={busy || !status?.configured}
+          onClick={() => run(async () => {
+            if (status.pinned) return setCloudSyncPin(false);
+            const cert = await inspectCloudCertificate();
+            if (!window.confirm(`تثبيت شهادة السيرفر: ${cert.subject}\nصالحة حتى: ${cert.validTo}\nبصمة المفتاح: ${cert.leaf.slice(0, 16)}…\n\nبعد التثبيت، المزامنة تتوقف لو الشهادة اتغيّرت لحد ما تعيد التثبيت. متابعة؟`)) return status;
+            return setCloudSyncPin(true);
+          }, status?.pinned ? 'تم إلغاء التثبيت' : 'تم التثبيت')}
+        >
+          {status?.pinned ? 'إلغاء تثبيت الشهادة' : 'تثبيت شهادة السيرفر'}
+        </button>
+        <button
+          type="button"
+          className="secondary-btn"
+          disabled={busy || !status?.configured}
+          onClick={async () => {
+            if (!window.confirm('استرجاع بيانات المحل من السحابة على هذا الجهاز؟ بيشتغل بس على جهاز جديد فاضي، وهتحتاج تسجّل الدخول من جديد، وكلمات سر باقي الموظفين لازم تتعمل لهم من جديد.')) return;
+            setBusy(true);
+            setFeedback(null);
+            try {
+              const result = await restoreCloudData();
+              window.alert(`تم استرجاع ${result.total} سجل. سيُعاد تشغيل الشاشة لتسجيل الدخول من جديد.`);
+              window.location.reload();
+            } catch (error) {
+              setFeedback({ type: 'error', text: normalizeErrorMessage(error, 'تعذر الاسترجاع') });
+              setBusy(false);
+            }
+          }}
+        >
+          استرجاع من السحابة
         </button>
       </div>
 

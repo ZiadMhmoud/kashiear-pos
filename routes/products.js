@@ -2,6 +2,11 @@ const express = require('express');
 const router = express.Router();
 const productsService = require('../electron/services/products.service');
 const { getAllCategories } = require('../electron/services/categories.service');
+const {
+  validateExpress,
+  productCreateBodySchema,
+  barcodeParamSchema,
+} = require('../electron/validators/zod');
 
 router.get('/products', (req, res, next) => {
   try {
@@ -12,7 +17,7 @@ router.get('/products', (req, res, next) => {
   }
 });
 
-router.post('/products', (req, res, next) => {
+router.post('/products', validateExpress({ body: productCreateBodySchema }), (req, res, next) => {
   try {
     const result = productsService.addProductWithVariant(req.body);
     res.status(201).json({ success: true, productId: result });
@@ -21,7 +26,7 @@ router.post('/products', (req, res, next) => {
   }
 });
 
-router.get('/products/barcode/:barcode', (req, res, next) => {
+router.get('/products/barcode/:barcode', validateExpress({ params: barcodeParamSchema }), (req, res, next) => {
   try {
     const barcode = decodeURIComponent(req.params.barcode);
     const product = productsService.getProductByBarcode(barcode);

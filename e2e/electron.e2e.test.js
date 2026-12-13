@@ -3,8 +3,9 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const test = require('node:test');
-const Database = require('better-sqlite3');
+const Database = require('better-sqlite3-multiple-ciphers');
 const { _electron: electron } = require('playwright');
+const { getDbKeyHex, openEncryptedDatabase } = require('../electron/security/dbKey');
 
 const appDirectory = path.resolve(__dirname, '..');
 
@@ -251,7 +252,10 @@ test('cashier completes a cash sale from the POS screen', async () => {
     await electronApp.close();
     electronApp = null;
 
-    const database = new Database(path.join(isolatedAppData, 'shop.db'), { readonly: true });
+    const database = openEncryptedDatabase(path.join(isolatedAppData, 'shop.db'), {
+      keyHex: getDbKeyHex(isolatedAppData),
+      readonly: true,
+    });
     try {
       const sale = database.prepare(
         'SELECT id, total_amount, payment_method FROM sales ORDER BY id DESC LIMIT 1'
@@ -348,7 +352,10 @@ test('cashier cannot complete a cash sale when payment is below the total', asyn
     await electronApp.close();
     electronApp = null;
 
-    const database = new Database(path.join(isolatedAppData, 'shop.db'), { readonly: true });
+    const database = openEncryptedDatabase(path.join(isolatedAppData, 'shop.db'), {
+      keyHex: getDbKeyHex(isolatedAppData),
+      readonly: true,
+    });
     try {
       const saleCount = database.prepare('SELECT COUNT(*) AS count FROM sales').get().count;
       assert.equal(saleCount, 0, 'An underpaid sale must not be persisted');
@@ -399,7 +406,10 @@ test('upgrades a legacy sale item foreign key without losing the history trigger
     await electronApp.close();
     electronApp = null;
 
-    const migratedDatabase = new Database(databasePath, { readonly: true });
+    const migratedDatabase = openEncryptedDatabase(databasePath, {
+      keyHex: getDbKeyHex(isolatedAppData),
+      readonly: true,
+    });
     try {
       const variantForeignKey = migratedDatabase
         .pragma('foreign_key_list(sale_items)')

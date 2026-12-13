@@ -114,7 +114,7 @@
       },
       {
         "title": "طاولات وتقسيم الحساب",
-        "pattern": "markItemsPaid|getOpenTableTab",
+        "pattern": "markItemsPaid|getOpenTableTab|tabItemIds|paid_sale_id",
         "weight": 2
       },
       {
@@ -124,12 +124,12 @@
       },
       {
         "title": "تذاكر مطبخ لكل محطة",
-        "pattern": "prep_station",
+        "pattern": "prep_station|kitchenTicket|splitByStation",
         "weight": 1
       },
       {
         "title": "إضافات على الصنف",
-        "pattern": "resolveModifiers|getAddonCatalog|ModifiersModal",
+        "pattern": "resolveModifiers|getAddonCatalog|ModifiersModal|cleanNote",
         "weight": 2
       },
       {
@@ -149,12 +149,22 @@
       },
       {
         "title": "ربط تطبيقات الدليفري",
-        "pattern": "delivery_orders|pollInbox",
+        "pattern": "delivery_orders|pollInbox|getDeliveryOrders",
         "weight": 1
       },
       {
         "title": "فاتورة إلكترونية (ETA)",
         "pattern": "eta_uuid|submitToEta|etaReceipt|e_receipt|einvoice",
+        "weight": 2
+      },
+      {
+        "title": "تكلفة الوجبة وهامش الربح",
+        "pattern": "getFoodCostReport|foodCost.service",
+        "weight": 2
+      },
+      {
+        "title": "تسجيل الهالك بالسبب",
+        "pattern": "recordWaste|waste_log",
         "weight": 2
       }
     ]
@@ -309,7 +319,7 @@
       },
       {
         "title": "الأتعاب وإيصالات الدفع",
-        "pattern": "caseReceipt|printCaseFinancialReceipt",
+        "pattern": "caseReceipt|printCaseFinancialReceipt|createFeeInvoice",
         "weight": 2
       },
       {

@@ -15,11 +15,20 @@ const DEFAULT_ROLE_CLEARANCE = {
   admin: MAC_LEVELS.RESTRICTED,      // المستوى 4 (أعلى تصريح)
   manager: MAC_LEVELS.CONFIDENTIAL,  // المستوى 3
   lawyer: MAC_LEVELS.CONFIDENTIAL,   // المستوى 3 (محاماة واستشارات)
+  senior_partner: MAC_LEVELS.CONFIDENTIAL, // المستوى 3 (شريك محاماة)
   engineer: MAC_LEVELS.CONFIDENTIAL, // المستوى 3 (مهندس صيانة ورش)
+  workshop_engineer: MAC_LEVELS.CONFIDENTIAL, // المستوى 3 (مهندس استقبال ورشة)
   accountant: MAC_LEVELS.CONFIDENTIAL, // المستوى 3 (حسابات وأرباح)
+  shift_supervisor: MAC_LEVELS.CONFIDENTIAL, // المستوى 3 (مشرف وردية)
+  inventory_manager: MAC_LEVELS.CONFIDENTIAL, // المستوى 3 (مسؤول مخزون)
+  crm_supervisor: MAC_LEVELS.CONFIDENTIAL, // المستوى 3 (مشرف مبيعات CRM)
   cashier: MAC_LEVELS.INTERNAL,      // المستوى 2 (كاشير نقطة بيع)
   receptionist: MAC_LEVELS.INTERNAL, // المستوى 2 (استقبال وحجوزات)
   mechanic: MAC_LEVELS.INTERNAL,     // المستوى 2 (فني ورشة)
+  parts_keeper: MAC_LEVELS.INTERNAL, // المستوى 2 (أمين مخزن قطع غيار)
+  stock_clerk: MAC_LEVELS.INTERNAL,  // المستوى 2 (مسؤول مخزون)
+  sales_rep: MAC_LEVELS.INTERNAL,    // المستوى 2 (بائع)
+  sales_agent: MAC_LEVELS.INTERNAL,  // المستوى 2 (مسؤول مبيعات CRM)
   stylist: MAC_LEVELS.INTERNAL,      // المستوى 2 (مصفف صالون)
   barber: MAC_LEVELS.INTERNAL,       // المستوى 2 (حلاق)
   coach: MAC_LEVELS.INTERNAL,        // المستوى 2 (مدرب جيم)
@@ -75,11 +84,26 @@ function evaluateDAC(subject, resource, action = 'read') {
   return { allowed: false, reason: 'المستخدم ليس مالكاً للمورد ولم يحصل على تفويض تقديري' };
 }
 
+function hasExplicitPermission(subject, permission) {
+  if (!permission) return false;
+  const perms = subject?.permissions;
+  if (!Array.isArray(perms)) return false;
+  if (perms.includes('*') || perms.includes(permission)) return true;
+  if (!permission.endsWith('.view')) return false;
+  const prefix = `${permission.slice(0, -'.view'.length)}.`;
+  return perms.some((granted) => granted.startsWith(prefix) && granted !== permission);
+}
+
 // 3. MAC (Mandatory Access Control)
 // تطبيق قواعد Bell-LaPadula الصارمة: لا قراءة لمستوى أعلى (No Read Up)، ولا كتابة لمستوى أدنى (No Write Down)
 function evaluateMAC(subject, resource, action = 'read') {
-  const userClearance = subject?.clearanceLevel || DEFAULT_ROLE_CLEARANCE[subject?.role] || MAC_LEVELS.PUBLIC;
+  const defaultRoleClearance = DEFAULT_ROLE_CLEARANCE[subject?.role]
+    || (subject?.role && subject.role !== 'guest' ? MAC_LEVELS.INTERNAL : MAC_LEVELS.PUBLIC);
+  let userClearance = subject?.clearanceLevel || defaultRoleClearance;
   const resourceClassification = resource?.classification || MAC_LEVELS.INTERNAL;
+  if (resourceClassification <= MAC_LEVELS.CONFIDENTIAL && hasExplicitPermission(subject, resource?.requiredPermission)) {
+    userClearance = Math.max(userClearance, MAC_LEVELS.CONFIDENTIAL);
+  }
 
   // Simple Security Property (No Read Up):
   if (action === 'read' || action === 'view' || action === 'list') {

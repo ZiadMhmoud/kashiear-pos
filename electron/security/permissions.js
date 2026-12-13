@@ -33,6 +33,7 @@ const RESOURCE_PERMISSIONS = {
   'courts': 'cases',
   'salon': 'pos',
   'grocery': 'pos',
+  'waste': 'inventory',
   'einvoice': 'settings',
   'promotions': 'promotions',
   'channels': 'channels',
@@ -53,7 +54,55 @@ const RESOURCE_PERMISSIONS = {
   'reviews': 'settings',
   'resilience': 'settings',
   'app': 'settings',
+  'mobileScanner': 'pos',
 };
+
+const WORKSHOP_VIEW_ACTIONS = new Set([
+  'searchVehicles', 'getVehiclesOverview', 'findVehicleByPlate', 'getCustomerWorkshopProfile',
+  'getVehicleProfile', 'getVehicleHistory', 'getVehicleCheckIn', 'printVehicleCheckIn',
+  'printWorkOrderEstimate', 'getWorkOrderBoard', 'getWorkOrders', 'getWorkOrder',
+  'getWorkOrderPhotos', 'getLaborPresets', 'getDueServiceReminders', 'getTrackingEndpoints',
+  'previewTracking', 'getOrderProfit', 'getMaintenanceDashboard', 'previewMaintenanceMessage',
+]);
+
+const WORKSHOP_MANAGE_ACTIONS = new Set([
+  'deactivateVehicle', 'createVehicle', 'updateVehicle', 'receiveVehicle',
+  'createTrackingLink', 'setTrackingExpiry', 'revokeTrackingLink', 'addWorkOrderUpdate',
+  'addWorkOrderPhoto', 'removeWorkOrderPhoto', 'setWorkOrderLineDone', 'addOdometerReading',
+  'openWorkOrder', 'updateWorkOrder', 'addWorkOrderLine', 'removeWorkOrderLine',
+  'setWorkOrderLinePrice', 'saveLaborPresets', 'setWorkOrderLineQuantity', 'setWorkOrderStatus',
+  'addServiceReminder', 'completeServiceReminder',
+]);
+
+const WORKSHOP_REMINDER_ACTIONS = new Set([
+  'markReminderSent', 'saveMaintenanceRules', 'setMaintenanceRuleActive',
+  'saveMaintenanceTemplate', 'sendMaintenanceReminder', 'sendMaintenanceReminders',
+  'bookMaintenanceReminder',
+]);
+
+const WORKSHOP_REPORT_ACTIONS = new Set(['getWorkshopReport', 'exportWorkshopReport']);
+
+const WORKSHOP_COST_ACTIONS = new Set([
+  'orderMissingParts', 'getPartsOrderDraft', 'getPartsOrder', 'receivePartsOrder',
+  'cancelPartsOrder', 'setPartCost', 'setLaborCostPerHour',
+]);
+
+function getWorkshopPermissionForAction(action) {
+  if (action === 'setTrackingEndpoints') return 'settings.manage';
+  if (action === 'collectWorkOrder') return 'pos.sell';
+  if (WORKSHOP_VIEW_ACTIONS.has(action)) return 'workshop.view';
+  if (WORKSHOP_MANAGE_ACTIONS.has(action)) return 'workshop.manage';
+  if (WORKSHOP_REMINDER_ACTIONS.has(action)) return 'workshop.reminders';
+  if (WORKSHOP_REPORT_ACTIONS.has(action)) return 'workshop.reports';
+  if (WORKSHOP_COST_ACTIONS.has(action)) return 'workshop.costs';
+  return null;
+}
+
+function isWorkshopChannel(channel) {
+  if (!channel || !channel.startsWith('enterprise:')) return false;
+  const action = channel.slice('enterprise:'.length);
+  return action !== 'setTrackingEndpoints' && getWorkshopPermissionForAction(action) !== null;
+}
 
 function isReadAction(action) {
   return /^(get|list|find|search|check|preview|current|status|diagnostics|history|summary|stats|kpis|by|select|analyze|predict|suggest|detect|ask|generate(?!Period))/i.test(action);
@@ -96,8 +145,18 @@ function getPermissionForChannel(channel, args = []) {
   if (!domain) return 'settings.manage';
 
   if (resource === 'enterprise') {
-    if (action === 'getRoles' || action === 'createRole' || action === 'setRolePermissions') return 'roles.manage';
+    if (
+      action === 'getRoles'
+      || action === 'createRole'
+      || action === 'setRolePermissions'
+      || action === 'getPermissionCatalog'
+    ) return 'roles.manage';
+    const workshopPermission = getWorkshopPermissionForAction(action);
+    if (workshopPermission) return workshopPermission;
     return isReadAction(action) ? 'enterprise.view' : 'enterprise.manage';
+  }
+  if (resource === 'waste') {
+    return isReadAction(action) ? 'inventory.view' : 'inventory.adjust';
   }
   if (resource === 'promotions') {
     return `promotions.${isReadAction(action) ? 'view' : 'manage'}`;
@@ -233,6 +292,7 @@ function getPermissionForChannel(channel, args = []) {
   if (resource === 'audit') return 'team.view';
   if (resource === 'print') return 'pos.sell';
   if (resource === 'export') return 'sales.export';
+  if (resource === 'mobileScanner') return isReadAction(action) ? 'pos.view' : 'pos.sell';
   return VALID_PERMISSIONS.has(`${domain}.${isReadAction(action) ? 'view' : 'manage'}`)
     ? `${domain}.${isReadAction(action) ? 'view' : 'manage'}`
     : null;
@@ -276,4 +336,5 @@ module.exports = {
   VALID_PERMISSIONS,
   getPermissionForChannel,
   getPermissionForApi,
+  isWorkshopChannel,
 };

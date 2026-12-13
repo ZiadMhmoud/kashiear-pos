@@ -52,6 +52,21 @@ describe('case receipt and fee invoice printouts', () => {
       expect(html).toContain('&lt;script&gt;alert(1)&lt;/script&gt;&quot;x&quot;');
     });
 
+    test('fee payments are summed to the piastre, not as floating point', () => {
+      const before = db.prepare('SELECT paid_amount FROM legal_cases WHERE id = ?').get(caseId).paid_amount;
+      casesService.createFinancial({ case_id: caseId, type: 'fee_payment', amount: 0.1 });
+      casesService.createFinancial({ case_id: caseId, type: 'fee_payment', amount: 0.2 });
+      const after = db.prepare('SELECT paid_amount FROM legal_cases WHERE id = ?').get(caseId).paid_amount;
+      expect(after).toBe(Math.round((before + 0.3) * 100) / 100);
+    });
+
+    test('a zero, negative or non-numeric amount and an unknown type never produce a receipt', () => {
+      for (const amount of [0, -5, 'abc']) {
+        expect(() => casesService.createFinancial({ case_id: caseId, type: 'fee_payment', amount })).toThrow('المبلغ يجب أن يكون أكبر من الصفر');
+      }
+      expect(() => casesService.createFinancial({ case_id: caseId, type: 'gift', amount: 10 })).toThrow('نوع الحركة المالية غير صحيح');
+    });
+
     test('an unknown transaction is refused', () => {
       expect(() => getReceiptHtml(999999)).toThrow('الحركة المالية غير موجودة');
     });

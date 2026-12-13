@@ -6,7 +6,8 @@
 require('dotenv').config();
 const https = require('node:https');
 
-const { isProduction } = require('./electron/security/securityHeaders');
+const { isProduction, createHelmetMiddleware } = require('./electron/security/securityHeaders');
+const { isHttpsRequest } = require('./electron/security/cookiePolicy');
 
 // -------------------------------------------------------------
 // Security Gate:
@@ -23,17 +24,19 @@ if (isProd && require.main === module) {
 
 const express = require('express');
 const { applyCorsPolicy } = require('./electron/security/corsPolicy');
+const { xssSanitizerMiddleware } = require('./electron/security/inputSanitizer');
 const { csrfProtection, csrfTokenHandler } = require('./electron/security/csrfProtection');
 
 // Database initialization & unified migrations
-const { runAllMigrations } = require('./electron/database/db');
+const { runAllMigrations, closeDatabase } = require('./electron/database/db');
 runAllMigrations();
 
 // Services
 const authService = require('./electron/services/auth.service');
 const { getPermissionForApi } = require('./electron/security/permissions');
 const {
-  checkRateLimit,
+  applyRateLimitHeaders,
+  checkRateLimitWithInfo,
   checkRequestActionRateLimit,
   getClientIp,
   tryAcquireRequestSlot,
@@ -50,6 +53,18 @@ resilienceService.startSystemBackbone().catch((err) => {
 
 const app = express();
 app.disable('x-powered-by');
+
+const helmetHttpMiddleware = createHelmetMiddleware({ isHttps: false });
+const helmetHttpsMiddleware = createHelmetMiddleware({ isHttps: true });
+app.use((req, res, next) => {
+  const isHttps = isHttpsRequest(req);
+  const helmetMiddleware = isHttps ? helmetHttpsMiddleware : helmetHttpMiddleware;
+  helmetMiddleware(req, res, (err) => {
+    if (err) return next(err);
+    res.setHeader('Cache-Control', 'no-store');
+    next();
+  });
+});
 
 // -------------------------------------------------------------
 // Middleware: CORS
@@ -76,15 +91,37 @@ app.use((req, res, next) => {
 });
 
 // -------------------------------------------------------------
-// Middleware: Body Parser with 2MB limit (Prevents Memory Exhaustion / DoS)
+// Middleware: JSON-Only Body Parser with 2MB limit (Prevents Form CSRF & Memory Exhaustion / DoS)
 // -------------------------------------------------------------
+app.use((req, res, next) => {
+  const method = String(req.method || 'GET').toUpperCase();
+  if (!['GET', 'HEAD', 'OPTIONS', 'TRACE'].includes(method)) {
+    const contentType = String(req.headers['content-type'] || '').trim().toLowerCase();
+    const hasBodyHeaders = Boolean(req.headers['content-length'] && req.headers['content-length'] !== '0')
+      || Boolean(req.headers['transfer-encoding']);
+    if ((contentType || hasBodyHeaders) && !/^application\/([a-z0-9.+-]+\+)?json\b/.test(contentType)) {
+      return res.status(415).json({ error: 'يجب إرسال البيانات بصيغة JSON' });
+    }
+  }
+  next();
+});
 app.use(express.json({ limit: '2mb' }));
-app.use(express.urlencoded({ extended: true, limit: '2mb' }));
 
 // -------------------------------------------------------------
-// Middleware: Anti-CSRF Protection
+// Middleware: XSS Input Sanitizer (sanitize-html)
 // -------------------------------------------------------------
-app.use(csrfProtection());
+app.use(xssSanitizerMiddleware());
+
+// -------------------------------------------------------------
+// Middleware: Strict Anti-CSRF Protection
+// Non-Bearer requests (e.g., login) strictly require a valid HMAC CSRF token (no X-Requested-With bypass).
+// -------------------------------------------------------------
+const nonBearerCsrf = csrfProtection({ strict: true });
+const bearerCsrf = csrfProtection({ strict: false });
+app.use((req, res, next) => {
+  const hasBearer = /^Bearer\s+\S+/.test(String(req.headers?.authorization || ''));
+  return (hasBearer ? bearerCsrf : nonBearerCsrf)(req, res, next);
+});
 
 // -------------------------------------------------------------
 // Middleware: Rate Limiter
@@ -92,12 +129,13 @@ app.use(csrfProtection());
 app.use(async (req, res, next) => {
   const clientIp = getClientIp(req);
   try {
-    const allowed = await checkRateLimit(`express-api:${clientIp}`);
-    if (!allowed) {
-      res.set('Retry-After', '60');
+    const limitInfo = await checkRateLimitWithInfo(`express-api:${clientIp}`);
+    applyRateLimitHeaders(res, limitInfo);
+    if (!limitInfo.allowed) {
+      res.set('Retry-After', String(Math.max(1, Math.ceil(limitInfo.resetMs / 1000))));
       return res.status(429).json({
         error: 'تم تجاوز الحد الأقصى للطلبات (Rate Limit Exceeded). يرجى المحاولة بعد قليل.',
-        retryAfterMs: 60000,
+        retryAfterMs: limitInfo.resetMs,
       });
     }
     next();
@@ -334,6 +372,7 @@ for (const signal of ['SIGINT', 'SIGTERM']) {
     const shutdown = async () => {
       try {
         await resilienceService.shutdownSystemBackbone();
+        closeDatabase();
         process.exitCode = 0;
       } catch (err) {
         console.error('[API] Graceful shutdown failed:', err);

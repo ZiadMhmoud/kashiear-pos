@@ -3,6 +3,7 @@
 import { bridgeMethod } from './bridge.js';
 
 export const isSetupRequired = bridgeMethod('isSetupRequired');
+export const getSetupStatus = bridgeMethod('getSetupStatus');
 export const createInitialAdmin = bridgeMethod('createInitialAdmin');
 export const login = bridgeMethod('login');
 export const verifyPassword = bridgeMethod('verifyPassword');

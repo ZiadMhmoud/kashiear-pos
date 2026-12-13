@@ -21,15 +21,26 @@
     "test:e2e:pairs": "vite build && node --test e2e/sector-pairs.e2e.test.js",
     "start": "npm run build && electron .",
     "api": "tsx api-server.js",
-    "rebuild": "electron-rebuild -f -w better-sqlite3",
-    "package": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64",
-    "package:win": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --publish never",
-    "release:win": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --publish always -c.win.signAndEditExecutable=true",
-    "package:dir": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --dir",
-    "package:linux": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --linux --x64 --publish never",
-    "package:mac": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --mac --publish never"
+    "rebuild": "node -e \"require('better-sqlite3-multiple-ciphers')\"",
+    "package": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --arm64",
+    "package:win": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --arm64 --publish never",
+    "release:win": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --arm64 --publish always -c.win.signAndEditExecutable=true",
+    "release:mac": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --mac --x64 --arm64 --publish always",
+    "release:linux": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --linux --x64 --arm64 --publish always",
+    "package:dir": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --arm64 --dir",
+    "package:linux": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --linux --x64 --arm64 --publish never",
+    "package:mac": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --mac --x64 --arm64 --publish never"
   },
   "jest": {
+    "moduleNameMapper": {
+      "^better-sqlite3$": "better-sqlite3-multiple-ciphers"
+    },
+    "transform": {
+      "\\.[jt]sx?$": "<rootDir>/tests/helpers/esmToCjsTransform.js"
+    },
+    "transformIgnorePatterns": [
+      "node_modules[\\\\/](?!.*(?:htmlparser2|domelementtype|domhandler|domutils|dom-serializer|entities)[\\\\/])"
+    ],
     "modulePathIgnorePatterns": [
       "<rootDir>/.claude/",
       "<rootDir>/ai-agent-standalone/"
@@ -61,7 +72,13 @@
       "shared/**/*",
       "public/**/*",
       "build/**/*",
-      "package.json"
+      "package.json",
+      "!**/.env*",
+      "!**/*.pem",
+      "!**/*.key",
+      "!central-server.js",
+      "!load-balancer.js",
+      "!license-server/**"
     ],
     "win": {
       "target": "nsis",
@@ -134,13 +151,15 @@
     "@tanstack/react-query": "^5.107.1",
     "@tanstack/react-query-devtools": "^5.107.1",
     "bcryptjs": "^3.0.3",
-    "better-sqlite3": "^13.0.3",
+    "better-sqlite3-multiple-ciphers": "^13.2.0",
+    "bullmq": "^6.7.12",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "electron-log": "^5.4.4",
     "electron-updater": "^6.8.11",
     "exceljs": "^4.4.0",
     "express": "^4.21.2",
+    "helmet": "^8.3.0",
     "ioredis": "^5.3.0",
     "jsonwebtoken": "^9.0.3",
     "pg": "^8.23.1",
@@ -148,8 +167,10 @@
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-redux": "^9.3.1",
+    "sanitize-html": "^2.18.2",
     "three": "^0.186.1",
-    "ws": "^8.23.0"
+    "ws": "^8.23.0",
+    "zod": "^4.6.7"
   },
   "packageManager": "pnpm@12.5.1+sha512.e3f305bc784a2bc89f5ad3b6138889470fae8d2af5f36b61216ec91c2c3d64089775f9de38aac331044ea40f245cb0d5666392dfdf65824e1907ef6a2c62de5f"
 }

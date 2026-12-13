@@ -7,6 +7,14 @@ require('dotenv').config({ path: path.join(projectDirectory, '.env') });
 const sourceDirectory = path.join(projectDirectory, 'electron');
 const outputDirectory = path.join(projectDirectory, 'electron-obfuscated');
 const licenseTimeUrl = String(process.env.FOX_LICENSE_TIME_URL || '').trim();
+// Server-only PostgreSQL/cluster modules are excluded so the desktop binary never carries server DB adapters or env config loaders.
+const SERVER_ONLY_FILES = new Set([
+  'dbPool.js',
+  'centralPos.service.js',
+  'centralTracking.service.js',
+  'centralSyncIngest.service.js',
+  'centralWebhooks.service.js',
+]);
 
 if (licenseTimeUrl) {
   let parsedLicenseTimeUrl;
@@ -33,7 +41,7 @@ function copyAndObfuscate(sourcePath, outputPath) {
       continue;
     }
 
-    if (!entry.isFile() || entry.name.toLowerCase().endsWith('.log')) {
+    if (!entry.isFile() || entry.name.toLowerCase().endsWith('.log') || SERVER_ONLY_FILES.has(entry.name)) {
       continue;
     }
 

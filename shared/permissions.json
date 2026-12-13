@@ -155,6 +155,20 @@
     "sensitive": []
   },
   {
+    "moduleName": "المركبات وأوامر الشغل والصيانة",
+    "moduleKey": "workshop",
+    "description": "الورشة، الفحص، التتبع، وتذكيرات الصيانة",
+    "permissions": ["workshop.view", "workshop.manage", "workshop.reminders", "workshop.reports", "workshop.costs"],
+    "labels": {
+      "workshop.view": "عرض المركبات وأوامر الشغل",
+      "workshop.manage": "استلام مركبة وإدارة أوامر الشغل",
+      "workshop.reminders": "إدارة وإرسال تذكيرات الصيانة",
+      "workshop.reports": "عرض وتصدير تقارير الورشة",
+      "workshop.costs": "عرض التكاليف والأرباح وطلبات القطع"
+    },
+    "sensitive": ["workshop.costs"]
+  },
+  {
     "moduleName": "القضايا والمحاكم",
     "moduleKey": "cases",
     "description": "ملفات القضايا",

@@ -146,8 +146,37 @@ function ensureAutoWorkshop(dbInstance) {
   addColumnIfMissing('work_orders', 'tracking_token', 'TEXT', dbInstance);
   addColumnIfMissing('work_orders', 'tracking_hash', 'TEXT', dbInstance);
   dbInstance.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_tracking_token ON work_orders(tracking_token) WHERE tracking_token IS NOT NULL');
+  addColumnIfMissing('work_orders', 'tracking_token_hash', 'TEXT', dbInstance);
+  addColumnIfMissing('work_orders', 'tracking_token_enc', 'TEXT', dbInstance);
+  addColumnIfMissing('work_orders', 'tracking_expires_at', 'TEXT', dbInstance);
+  dbInstance.exec('CREATE UNIQUE INDEX IF NOT EXISTS idx_work_orders_tracking_token_hash ON work_orders(tracking_token_hash) WHERE tracking_token_hash IS NOT NULL');
   addColumnIfMissing('work_order_lines', 'done', 'INTEGER NOT NULL DEFAULT 0', dbInstance);
   addColumnIfMissing('vehicles', 'plate_kind', "TEXT NOT NULL DEFAULT 'private'", dbInstance);
+  addColumnIfMissing('work_orders', 'expected_delivery_at', 'TEXT', dbInstance);
+  addColumnIfMissing('vehicles', 'version', 'INTEGER NOT NULL DEFAULT 1', dbInstance);
+  addColumnIfMissing('work_orders', 'version', 'INTEGER NOT NULL DEFAULT 1', dbInstance);
+  dbInstance.exec(`
+    CREATE TABLE IF NOT EXISTS work_order_status_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      work_order_id INTEGER NOT NULL REFERENCES work_orders(id) ON DELETE CASCADE,
+      from_status TEXT,
+      to_status TEXT NOT NULL,
+      changed_by INTEGER,
+      changed_by_name TEXT,
+      source TEXT NOT NULL DEFAULT 'staff',
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_wo_status_history_order ON work_order_status_history(work_order_id, id);
+
+    CREATE TABLE IF NOT EXISTS work_order_idempotency (
+      idempotency_key TEXT PRIMARY KEY,
+      action TEXT NOT NULL,
+      resource_id INTEGER,
+      result_json TEXT,
+      created_at DATETIME DEFAULT CURRENT_TIMESTAMP
+    );
+    CREATE INDEX IF NOT EXISTS idx_wo_idempotency_created ON work_order_idempotency(created_at);
+  `);
 }
 
 module.exports = { ensureAutoWorkshop };

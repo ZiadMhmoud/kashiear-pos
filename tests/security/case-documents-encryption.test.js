@@ -5,14 +5,29 @@ const path = require('node:path');
 
 const mockUserData = fs.mkdtempSync(path.join(os.tmpdir(), 'fox-docs-test-'));
 const mockDocs = new Map();
+const mockPrivateCopies = [];
 jest.mock('electron', () => ({
   app: { getPath: () => mockUserData },
   shell: { openPath: jest.fn(async () => '') },
 }));
+jest.mock('../../electron/security/privateTempFiles', () => {
+  const actual = jest.requireActual('../../electron/security/privateTempFiles');
+  return {
+    ...actual,
+    createPrivateCopy: (...args) => {
+      const copy = actual.createPrivateCopy(...args);
+      mockPrivateCopies.push(copy);
+      return copy;
+    },
+  };
+});
 jest.mock('../../electron/repositories/cases.repository', () => ({
   createDocument: (data) => { mockDocs.set(1, { id: 1, ...data }); return mockDocs.get(1); },
   getDocumentById: (id) => mockDocs.get(Number(id)),
   getDocumentVersion: () => null,
+}));
+jest.mock('../../electron/services/caseAccess.service', () => ({
+  assertCaseAccess: jest.fn(),
 }));
 
 const service = require('../../electron/services/caseDocuments.service');
@@ -26,7 +41,10 @@ describe('case document encryption', () => {
     source = path.join(mockUserData, 'statement.txt');
     fs.writeFileSync(source, PLAIN);
   });
-  afterAll(() => fs.rmSync(mockUserData, { recursive: true, force: true }));
+  afterAll(() => {
+    mockPrivateCopies.forEach((copy) => copy.cleanup());
+    fs.rmSync(mockUserData, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  });
 
   it('stores the file sealed, not as plain bytes', () => {
     const doc = service.createDocument({ case_id: 7, title: 'statement', source_path: source });

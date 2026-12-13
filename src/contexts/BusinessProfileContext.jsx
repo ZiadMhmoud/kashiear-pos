@@ -112,6 +112,10 @@ export function BusinessProfileProvider({ children }) {
   );
 }
 
+export function useOptionalBusinessProfile() {
+  return useContext(BusinessProfileContext);
+}
+
 export function useBusinessProfile() {
   const context = useContext(BusinessProfileContext);
   if (!context) {

@@ -4,7 +4,8 @@ CREATE TABLE IF NOT EXISTS devices (
   first_seen INTEGER NOT NULL
 );
 
--- One row per published work order (customer car tracking). key_hash = sha256 of the desktop's write key.
+-- One row per published work order (customer car tracking).
+-- token stores sha256(URL token) so plaintext links never rest in D1; key_hash = sha256 of the desktop's write key.
 CREATE TABLE IF NOT EXISTS tracking (
   token TEXT PRIMARY KEY,
   key_hash TEXT NOT NULL,

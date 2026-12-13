@@ -27,8 +27,10 @@ function createWebhook({ name, url, secret, events, is_active }) {
 }
 
 function updateWebhook(id, { name, url, events, is_active }) {
+  // Saving (also the admin's own re-enable) clears any auto-disable record, so the counter restarts.
   db.prepare(`
-    UPDATE webhooks SET name = ?, url = ?, events = ?, is_active = ? WHERE id = ?
+    UPDATE webhooks SET name = ?, url = ?, events = ?, is_active = ?,
+      consecutive_failures = 0, disabled_reason = NULL WHERE id = ?
   `).run(name, url, JSON.stringify(events), is_active ? 1 : 0, id);
   return getWebhook(id);
 }
@@ -37,10 +39,23 @@ function deleteWebhook(id) {
   return db.prepare('DELETE FROM webhooks WHERE id = ?').run(id).changes > 0;
 }
 
+// Switched off after this many deliveries in a row fail; the admin re-enables it from the page.
+const AUTO_DISABLE_AFTER = 20;
+const AUTO_DISABLE_REASON = 'توقف تلقائيًا بعد فشل متكرر';
+
 function recordDelivery(id, status, error) {
-  db.prepare(`
-    UPDATE webhooks SET last_status = ?, last_error = ?, last_delivery_at = CURRENT_TIMESTAMP WHERE id = ?
-  `).run(status, error, id);
+  const ok = status >= 200 && status < 300;
+  if (ok) {
+    db.prepare(`UPDATE webhooks SET last_status = ?, last_error = NULL, last_delivery_at = CURRENT_TIMESTAMP,
+      consecutive_failures = 0, disabled_reason = NULL WHERE id = ?`).run(status, id);
+    return true;
+  }
+  db.prepare(`UPDATE webhooks SET last_status = ?, last_error = ?, last_delivery_at = CURRENT_TIMESTAMP,
+    consecutive_failures = consecutive_failures + 1,
+    is_active = CASE WHEN consecutive_failures + 1 >= ? THEN 0 ELSE is_active END,
+    disabled_reason = CASE WHEN consecutive_failures + 1 >= ? THEN ? ELSE disabled_reason END
+    WHERE id = ?`).run(status, error, AUTO_DISABLE_AFTER, AUTO_DISABLE_AFTER, AUTO_DISABLE_REASON, id);
+  return false;
 }
 
 const MAX_QUEUED = 500; // per webhook: a dead endpoint must not fill the database
@@ -57,4 +72,4 @@ const deleteRetry = (id) => db.prepare('DELETE FROM webhook_outbox WHERE id = ?'
 const rescheduleRetry = (id, attempts, waitMinutes) =>
   db.prepare("UPDATE webhook_outbox SET attempts = ?, next_at = datetime('now', ?) WHERE id = ?").run(attempts, `+${waitMinutes} minutes`, id);
 
-module.exports = { queueRetry, dueRetries, deleteRetry, rescheduleRetry, listWebhooks, getWebhook, createWebhook, updateWebhook, deleteWebhook, recordDelivery };
+module.exports = { queueRetry, dueRetries, deleteRetry, rescheduleRetry, listWebhooks, getWebhook, createWebhook, updateWebhook, deleteWebhook, recordDelivery, AUTO_DISABLE_AFTER };

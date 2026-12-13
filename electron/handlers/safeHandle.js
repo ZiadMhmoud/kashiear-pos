@@ -1,7 +1,7 @@
 const { logWarn, logError } = require('../services/logger.service');
 const { ipcMain } = require('electron');
 const authService = require('../services/auth.service');
-const { getPermissionForChannel } = require('../security/permissions');
+const { getPermissionForChannel, isWorkshopChannel } = require('../security/permissions');
 const { evaluateAccessControl, MAC_LEVELS } = require('../../shared/accessControlEngine');
 const { requireActiveLicense } = require('../services/licenseGuard.service');
 const {
@@ -54,6 +54,21 @@ function notifyRateLimit(event, retryAfterMs, action, reason = 'rate_limit') {
 // Read-only LAN info the login screen and the connection badge poll (status, counts, this PC's own IPs). Treated as restricted admin traffic, a cashier or the login screen
 // would trip the tamper path (forced logout + critical audit row) on every poll.
 const PUBLIC_STATUS_CHANNELS = new Set(['lan:getRealtimeStatus', 'lan:getStatus', 'lan:getLocalIps']);
+// License channels that must stay reachable while the app is locked (activation, status/connection checks, agreement, and data export/preview).
+const LICENSE_EXEMPT_CHANNELS = new Set([
+  'app:getUpdateStatus',
+  'app:checkForUpdate',
+  'app:installUpdate',
+  'app:getReleaseHistory',
+  'license:getStatus',
+  'license:activate',
+  'license:getConnection',
+  'license:getAgreement',
+  'license:exportData',
+  'license:previewData',
+  'license:exportTable',
+  'license:releaseDataPreview',
+]);
 
 function safeHandle(channel, schemaOrHandler, maybeHandler, options = {}) {
   const hasSchema = typeof maybeHandler === 'function';
@@ -73,7 +88,7 @@ function safeHandle(channel, schemaOrHandler, maybeHandler, options = {}) {
     }
 
     try {
-      if (channel !== 'license:getStatus' && channel !== 'license:activate' && channel !== 'license:getConnection') {
+      if (!LICENSE_EXEMPT_CHANNELS.has(channel)) {
         await requireActiveLicense(event);
       }
 
@@ -100,8 +115,10 @@ function safeHandle(channel, schemaOrHandler, maybeHandler, options = {}) {
       const session = authService.getCurrentSession(event?.sender?.id);
       const result = await authService.runWithSession(session, async () => {
         // Enforce Unified Access Control (DAC, MAC, ABAC, Rule-BAC)
-        const resourcePrefix = channel.split(':')[0] || '';
+        const rawPrefix = channel.split(':')[0] || '';
+        const resourcePrefix = isWorkshopChannel(channel) ? 'autoWorkshop' : rawPrefix;
         const actionName = channel.split(':')[1] || 'execute';
+        const requiredPermission = getPermissionForChannel(channel, args);
         const isRestrictedAdmin = [
           'users', 'roles', 'salaries', 'settings', 'backup', 'export',
           'enterprise', 'audit', 'lan', 'webhooks', 'license', 'payroll'
@@ -115,6 +132,7 @@ function safeHandle(channel, schemaOrHandler, maybeHandler, options = {}) {
           type: isRestrictedAdmin ? 'admin_settings' : resourcePrefix,
           channel,
           action: actionName,
+          requiredPermission,
           classification: isRestrictedAdmin
             ? MAC_LEVELS.RESTRICTED
             : isConfidential
@@ -144,7 +162,7 @@ function safeHandle(channel, schemaOrHandler, maybeHandler, options = {}) {
           return handler(event, ...args);
         }
 
-        const permission = getPermissionForChannel(channel, args);
+        const permission = requiredPermission;
         return await authService.runWithPermission(permission, async () => {
           authService.requirePermission(permission);
           return handler(event, ...args);
@@ -159,6 +177,7 @@ function safeHandle(channel, schemaOrHandler, maybeHandler, options = {}) {
       );
 
       if (isPermissionViolation) {
+        require('../services/errorReporter.service').report('security:permission_breach', `channel ${channel}`);
         // 1. Rollback active database transaction immediately
         try {
           const { db } = require('../database/db');

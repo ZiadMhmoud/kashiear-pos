@@ -138,6 +138,7 @@ export default function VehicleFormSheet({ vehicle, presetPlate = '', onClose, o
   const [dup, setDup] = useState(null);
   const [error, setError] = useState('');
   const [saving, setSaving] = useState(false);
+  const saveLockRef = useRef(false);
   const seq = useRef(0);
 
   const plate = `${letters.replace(/\s/g, '')}${digits}`;
@@ -164,18 +165,21 @@ export default function VehicleFormSheet({ vehicle, presetPlate = '', onClose, o
 
   async function save(event) {
     event.preventDefault();
-    if (missing) return;
+    if (missing || saveLockRef.current) return;
+    saveLockRef.current = true;
     setSaving(true);
     setError('');
     const data = {
       customer_id: owner.id, plate, plate_kind: kind, plate_city: PLATE_KINDS[kind].city || city,
       make, model, year: year === '' ? null : Number(year), color, vin, notes, odometer: odometer === '' ? 0 : Number(odometer),
+      ...(editing && vehicle?.version ? { version: vehicle.version } : {}),
     };
     try {
       const saved = editing ? await workshopApi.updateVehicle(vehicle.id, data) : await workshopApi.createVehicle(data);
       onSaved(saved, editing);
     } catch (err) {
       setError(err.message || 'تعذر حفظ المركبة');
+      saveLockRef.current = false;
       setSaving(false);
     }
   }

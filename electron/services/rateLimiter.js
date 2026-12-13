@@ -3,19 +3,23 @@ const Redis = require('ioredis');
 
 const WINDOW_MS = 60 * 1000;
 const MAX_REQUESTS = 600;
+const SYNC_PUSH_MAX_REQUESTS = 120;
 const ACTION_WINDOW_MS = 40 * 1000;
 const ACTION_MAX_REQUESTS = 5;
 const MAX_CONCURRENT_REQUESTS = 50;
+const MAX_MEMORY_KEYS = 20000;
 const MAX_MEMORY_ACTION_KEYS = 10000;
 const PREFIX = 'rl';
 // The till repeats these with every customer; 5 per 40s would stop a busy cashier mid-queue.
-// They stay under the global per-IP limit and the concurrency cap.
+// Sync batches also push up to 16 tables sequentially, so /api/sync/push uses checkSyncRateLimit instead.
 const HIGH_VOLUME_ACTIONS = new Set([
   'sales:create',
   'sales:updateKitchenOrderStatus',
   'tables:openTab',
+  'mobileScanner:ackScan',
   'POST /api/sales/create',
   'POST /api/sales/kitchen-orders/status',
+  'POST /api/sync/push',
 ]);
 const memoryStore = new Map();
 const actionMemoryStore = new Map();
@@ -49,15 +53,33 @@ setInterval(() => {
   }
 }, 60 * 1000).unref();
 
-function checkMemoryRateLimit(key) {
-  const now = Date.now();
+function checkMemoryRateLimitWithInfo(key, { max = MAX_REQUESTS, windowMs = WINDOW_MS } = {}, now = Date.now()) {
   const record = memoryStore.get(key);
   if (!record || now > record.resetTime) {
-    memoryStore.set(key, { count: 1, resetTime: now + WINDOW_MS });
-    return true;
+    if (!memoryStore.has(key) && memoryStore.size >= MAX_MEMORY_KEYS) {
+      const oldestKey = memoryStore.keys().next().value;
+      if (oldestKey !== undefined) memoryStore.delete(oldestKey);
+    }
+    const resetTime = now + windowMs;
+    memoryStore.set(key, { count: 1, resetTime });
+    return {
+      allowed: true,
+      limit: max,
+      remaining: Math.max(0, max - 1),
+      resetMs: windowMs,
+    };
   }
   record.count += 1;
-  return record.count <= MAX_REQUESTS;
+  return {
+    allowed: record.count <= max,
+    limit: max,
+    remaining: Math.max(0, max - record.count),
+    resetMs: Math.max(1, record.resetTime - now),
+  };
+}
+
+function checkMemoryRateLimit(key) {
+  return checkMemoryRateLimitWithInfo(key).allowed;
 }
 
 function checkMemoryActionRateLimit(key, now = Date.now()) {
@@ -125,6 +147,48 @@ async function checkRateLimit(key) {
     redisAvailable = false;
     return checkMemoryRateLimit(key);
   }
+}
+
+async function checkRateLimitWithInfo(key, { max = MAX_REQUESTS, windowMs = WINDOW_MS } = {}) {
+  const opts = { max, windowMs };
+  if (!redisAvailable || !redis) return checkMemoryRateLimitWithInfo(key, opts);
+
+  try {
+    const redisKey = `${PREFIX}:${key}`;
+    const ttlSec = Math.max(1, Math.ceil(windowMs / 1000));
+    const current = await redis.incr(redisKey);
+    let resetMs = windowMs;
+    if (current === 1) {
+      await redis.expire(redisKey, ttlSec);
+    } else if (typeof redis.pttl === 'function') {
+      const pttl = Number(await redis.pttl(redisKey));
+      if (pttl > 0) resetMs = pttl;
+    }
+    return {
+      allowed: current <= max,
+      limit: max,
+      remaining: Math.max(0, max - current),
+      resetMs,
+    };
+  } catch {
+    redisAvailable = false;
+    return checkMemoryRateLimitWithInfo(key, opts);
+  }
+}
+
+function checkSyncRateLimit(identifier) {
+  const digest = crypto.createHash('sha256').update(String(identifier || 'unknown')).digest('hex');
+  return checkRateLimitWithInfo(`sync:${digest}`, {
+    max: SYNC_PUSH_MAX_REQUESTS,
+    windowMs: WINDOW_MS,
+  });
+}
+
+function applyRateLimitHeaders(res, info) {
+  if (!res || !info || typeof res.setHeader !== 'function') return;
+  res.setHeader('X-RateLimit-Limit', String(info.limit));
+  res.setHeader('X-RateLimit-Remaining', String(info.remaining));
+  res.setHeader('X-RateLimit-Reset', String(Math.ceil((Date.now() + info.resetMs) / 1000)));
 }
 
 async function checkActionRateLimit(identity, action) {
@@ -198,10 +262,85 @@ function tryAcquireRequestSlot() {
   };
 }
 
+const TRACKING_MISS_LIMIT = 15;
+const TRACKING_MISS_WINDOW_MS = 5 * 60 * 1000;
+const TRACKING_READ_MAX = 60;
+const TRACKING_DECISION_MAX = 10;
+const TRACKING_SYNC_MAX = 120;
+const trackingMissBlocks = new Map();
+
+async function checkPublicTrackingLimit(namespace, clientIp, kind = 'read') {
+  const blockKey = `${namespace}:${clientIp}`;
+  const blockedUntil = trackingMissBlocks.get(blockKey) || 0;
+  if (blockedUntil > Date.now()) {
+    return {
+      allowed: false,
+      limit: TRACKING_MISS_LIMIT,
+      remaining: 0,
+      resetMs: Math.max(1000, blockedUntil - Date.now()),
+    };
+  }
+  if (blockedUntil) trackingMissBlocks.delete(blockKey);
+
+  const max = kind === 'decision'
+    ? TRACKING_DECISION_MAX
+    : kind === 'sync'
+      ? TRACKING_SYNC_MAX
+      : TRACKING_READ_MAX;
+  return checkRateLimitWithInfo(`${namespace}:${kind}:${clientIp}`, { max, windowMs: WINDOW_MS });
+}
+
+async function recordPublicTrackingMiss(namespace, clientIp) {
+  const res = await checkRateLimitWithInfo(`${namespace}:miss:${clientIp}`, {
+    max: TRACKING_MISS_LIMIT,
+    windowMs: TRACKING_MISS_WINDOW_MS,
+  });
+  if (!res.allowed) {
+    if (trackingMissBlocks.size >= MAX_MEMORY_KEYS) {
+      const oldest = trackingMissBlocks.keys().next().value;
+      if (oldest !== undefined) trackingMissBlocks.delete(oldest);
+    }
+    trackingMissBlocks.set(`${namespace}:${clientIp}`, Date.now() + res.resetMs);
+  }
+  return res;
+}
+
+function sendRateLimitResponse(res, limitInfo, message = 'تم تجاوز الحد المسموح من الطلبات مؤقتًا') {
+  applyRateLimitHeaders(res, limitInfo);
+  if (limitInfo.allowed) return false;
+  res.writeHead(429, {
+    'Strict-Transport-Security': 'max-age=31536000',
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    'Referrer-Policy': 'no-referrer',
+    'Cache-Control': 'no-store',
+    'Content-Type': 'application/json; charset=utf-8',
+    'Retry-After': String(Math.max(1, Math.ceil(limitInfo.resetMs / 1000))),
+  });
+  res.end(JSON.stringify({ error: message }));
+  return true;
+}
+
+function resetTrackingRateLimits() {
+  trackingMissBlocks.clear();
+  for (const key of memoryStore.keys()) {
+    if (key.includes(':miss:') || key.includes(':read:') || key.includes(':decision:') || key.includes(':sync:')) {
+      memoryStore.delete(key);
+    }
+  }
+}
+
 module.exports = {
+  applyRateLimitHeaders,
   checkRateLimit,
+  checkRateLimitWithInfo,
+  checkSyncRateLimit,
   checkActionRateLimit,
   checkRequestActionRateLimit,
+  checkPublicTrackingLimit,
+  recordPublicTrackingMiss,
+  sendRateLimitResponse,
+  resetTrackingRateLimits,
   getClientIp,
   normalizeActionPath,
   tryAcquireRequestSlot,
@@ -209,5 +348,8 @@ module.exports = {
   ACTION_WINDOW_MS,
   HIGH_VOLUME_ACTIONS,
   MAX_CONCURRENT_REQUESTS,
+  MAX_MEMORY_KEYS,
   MAX_REQUESTS,
+  SYNC_PUSH_MAX_REQUESTS,
+  WINDOW_MS,
 };

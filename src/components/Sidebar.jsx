@@ -5,47 +5,10 @@ import { useBusinessProfile } from '../contexts/BusinessProfileContext.jsx';
 import NotificationBell from './NotificationBell.jsx';
 import { isBusinessProfilePageEnabled } from '../utils/businessProfilePages.js';
 import foxLogo from '../assets/fox-logo.png';
-import { hasPermission } from '../utils/accessControl.js';
+import { PAGE_PERMISSIONS, canAccessPage } from '../utils/accessControl.js';
 import * as appApi from '../api/app.js';
 
-export const PAGE_PERMISSIONS = {
-  today: 'pos.view',
-  pos: 'pos.view',
-  kitchen: 'pos.view',
-  reservations: 'pos.view',
-  batches: 'products.view',
-  salon: 'pos.view',
-  cases: 'cases.view',
-  courts: 'cases.view',
-  appointments: 'appointments.view',
-  subscriptions: 'subscriptions.view',
-  vehicles: 'enterprise.view',
-  'work-orders': 'enterprise.view',
-  'service-reminders': 'enterprise.view',
-  'workshop-reports': 'reports.view',
-  trainers: 'subscriptions.view',
-  'gym-gate': 'subscriptions.view',
-  'gym-checkout': 'subscriptions.view',
-  'gym-attendance': 'subscriptions.view',
-  commissions: 'commissions.view',
-  returns: 'pos.refund',
-  products: 'products.view',
-  branches: 'inventory.view',
-  customers: 'customers.view',
-  crm: 'customers.view',
-  suppliers: 'suppliers.view',
-  shifts: 'shifts.view',
-  reports: 'reports.view',
-  recommendations: 'reports.view',
-  users: 'team.view',
-  attendance: 'attendance.view',
-  leaves: 'leaves.view',
-  roles: 'roles.manage',
-  settings: 'settings.view',
-  profile: null,
-  enterprise: 'enterprise.view',
-  webhooks: 'settings.manage',
-};
+export { PAGE_PERMISSIONS };
 
 const SECTOR_LABELS = {
   retail: 'تجزئة',
@@ -194,6 +157,40 @@ function Sidebar({ activePage, onNavigate, currentUser, onLogout, onOpenProfile,
       roles: ['admin', 'cashier'],
     },
     {
+      key: 'delivery-inbox',
+      label: 'طلبات التوصيل',
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 7h11v9H3zM14 10h4l3 3v3h-7" />
+          <circle cx="7" cy="18" r="1.6" />
+          <circle cx="17" cy="18" r="1.6" />
+        </svg>
+      ),
+      roles: ['admin', 'cashier'],
+    },
+    {
+      key: 'food-cost',
+      label: 'تكلفة الوجبات',
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 3v18h18" />
+          <path d="M7 14l3-3 3 3 5-6" />
+        </svg>
+      ),
+      roles: ['admin'],
+    },
+    {
+      key: 'waste',
+      label: 'الهالك',
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M3 6h18M8 6V4h8v2M6 6l1 14h10l1-14" />
+          <path d="M10 10v6M14 10v6" />
+        </svg>
+      ),
+      roles: ['admin', 'cashier'],
+    },
+    {
       key: 'batches',
       label: 'التشغيلات والصلاحية',
       icon: (
@@ -331,6 +328,17 @@ function Sidebar({ activePage, onNavigate, currentUser, onLogout, onOpenProfile,
           <polyline points="1 4 1 10 7 10" />
           <polyline points="23 20 23 14 17 14" />
           <path d="M20.49 9A9 9 0 0 0 5.64 5.64L1 10m22 4l-4.64 4.36A9 9 0 0 1 3.51 15" />
+        </svg>
+      ),
+      roles: ['admin', 'cashier'],
+    },
+    {
+      key: 'menu',
+      label: 'المنيو',
+      icon: (
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round">
+          <path d="M5 3h11a3 3 0 0 1 3 3v15H8a3 3 0 0 1-3-3z" />
+          <path d="M9 8h6M9 12h6M9 16h3" />
         </svg>
       ),
       roles: ['admin', 'cashier'],
@@ -487,14 +495,7 @@ function Sidebar({ activePage, onNavigate, currentUser, onLogout, onOpenProfile,
   ];
 
   function canAccess(page) {
-    if (page === 'profile') return true;
-    // The owner sees everything; everyone else sees exactly what their permissions
-    // allow (the same rules the main process enforces), cashiers included.
-    if (currentUser.role === 'admin' && !currentUser.systemRoleKey) return true;
-    const permission = profileKey === 'law_firm' && page === 'today'
-      ? 'cases.view'
-      : PAGE_PERMISSIONS[page];
-    return permission ? hasPermission(currentUser, permission) : false;
+    return canAccessPage(currentUser, page, profileKey);
   }
 
   const visibleLinks = allLinks.flatMap((link) => {
@@ -547,6 +548,7 @@ function Sidebar({ activePage, onNavigate, currentUser, onLogout, onOpenProfile,
   function labelFor(link) {
     if (profileKey === 'law_firm' && link.key === 'reports') return 'التقارير القانونية';
     if (profileKey === 'law_firm' && link.key === 'settings') return 'إعدادات مكتب المحاماة';
+    if (profileKey === 'cafe_restaurant' && link.key === 'products') return 'المكونات والمخزون';
     return link.label;
   }
 
@@ -716,6 +718,23 @@ function Sidebar({ activePage, onNavigate, currentUser, onLogout, onOpenProfile,
 
       {/* Footer: review, profile & logout */}
       <div className="sidebar-footer">
+        <button
+          type="button"
+          className={`sidebar-updates-btn ${activePage === 'updates' ? 'active' : ''}`}
+          onClick={() => onNavigate('updates')}
+          title={isCollapsed ? 'تحديثات Fox' : undefined}
+          aria-label={isCollapsed ? 'تحديثات Fox' : undefined}
+          aria-current={activePage === 'updates' ? 'page' : undefined}
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M20 16.2A4.8 4.8 0 0 0 18 7h-1.1A7 7 0 1 0 4 15.3" />
+            <path d="M12 12v9m0 0-3-3m3 3 3-3" />
+          </svg>
+          <span className="sidebar-link-label">تحديثات Fox</span>
+          <svg className="sidebar-review-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m15 6-6 6 6 6" />
+          </svg>
+        </button>
         <button
           type="button"
           className="sidebar-review-btn"

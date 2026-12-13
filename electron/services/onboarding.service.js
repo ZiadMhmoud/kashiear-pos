@@ -38,7 +38,11 @@ function updateOnboardingState(data) {
 }
 
 function getPresets() {
-  return onboardingRepo.getPresets();
+  const presets = onboardingRepo.getPresets();
+  if (presets.length === 0 && require('../database/migrations').ensureOnboardingPresets()) {
+    return onboardingRepo.getPresets();
+  }
+  return presets;
 }
 
 function getPresetByKey(sectorKey) {
@@ -46,7 +50,10 @@ function getPresetByKey(sectorKey) {
     throw new Error('يرجى تحديد رمز القطاع التجاري');
   }
   const cleanKey = sanitizeString(sectorKey, 50);
-  const preset = onboardingRepo.getPresetByKey(cleanKey);
+  let preset = onboardingRepo.getPresetByKey(cleanKey);
+  if (!preset && require('../database/migrations').ensureOnboardingPresets()) {
+    preset = onboardingRepo.getPresetByKey(cleanKey); // templates were missing: re-seeded just now
+  }
   if (!preset) {
     throw new Error(`القطاع التجاري المحدد (${cleanKey}) غير متوفر`);
   }

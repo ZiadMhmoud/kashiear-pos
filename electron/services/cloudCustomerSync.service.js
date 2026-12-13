@@ -5,6 +5,48 @@ const { db } = require('../database/db');
 const { transactionOf } = require('../database/transaction');
 const Settings = require('../repositories/settings.repository');
 const { guardedFetch } = require('./circuitBreaker.service');
+const disclosure = require('../../shared/cloudCustomerSyncDisclosure.json');
+
+const CONSENT_KEYS = {
+  version: 'cloud_customer_sync_consent_version',
+  acceptedAt: 'cloud_customer_sync_consent_accepted_at',
+  acceptedBy: 'cloud_customer_sync_consent_accepted_by',
+  revocationPending: 'cloud_customer_sync_consent_revocation_pending',
+  revokedAt: 'cloud_customer_sync_consent_revoked_at',
+  revokedBy: 'cloud_customer_sync_consent_revoked_by',
+};
+
+function isDisclosureAccepted() {
+  return Settings.get(CONSENT_KEYS.version) === disclosure.version
+    && Settings.get(CONSENT_KEYS.revocationPending) !== '1';
+}
+
+function getDisclosureStatus() {
+  return {
+    version: disclosure.version,
+    accepted: isDisclosureAccepted(),
+    acceptedAt: Settings.get(CONSENT_KEYS.acceptedAt),
+    acceptedBy: Settings.get(CONSENT_KEYS.acceptedBy),
+    revocationPending: Settings.get(CONSENT_KEYS.revocationPending) === '1',
+    revokedAt: Settings.get(CONSENT_KEYS.revokedAt),
+    revokedBy: Settings.get(CONSENT_KEYS.revokedBy),
+  };
+}
+
+function acceptDisclosure(userId) {
+  if (Settings.get(CONSENT_KEYS.revocationPending) === '1') {
+    throw new Error('لازم يكتمل حذف نسخة العملاء السحابية قبل إعادة تفعيل المزامنة');
+  }
+  if (!Number.isSafeInteger(Number(userId)) || Number(userId) < 1) {
+    throw new Error('تعذر تسجيل مسؤول الموافقة');
+  }
+  Settings.set(CONSENT_KEYS.version, disclosure.version);
+  Settings.set(CONSENT_KEYS.acceptedAt, new Date().toISOString());
+  Settings.set(CONSENT_KEYS.acceptedBy, Number(userId));
+  Settings.set(CONSENT_KEYS.revokedAt, '');
+  Settings.set(CONSENT_KEYS.revokedBy, '');
+  return getDisclosureStatus();
+}
 
 // What this copy proves it owns its cloud store with. Once activated that is the licence key,
 // which the Worker verifies against this machine. Before activation there is no licence, so a
@@ -41,12 +83,64 @@ function getSyncEndpoint() {
   return 'https://foxcloud-license.foxcloud-pos.workers.dev/api/sync/customers';
 }
 
+async function deleteCloudCustomers(customerUuid = null) {
+  const device = getDeviceId();
+  if (!device) throw new Error('معرف الجهاز غير متاح لحذف نسخة العملاء السحابية');
+
+  const url = new URL(getSyncEndpoint());
+  url.searchParams.set('device', device);
+  if (customerUuid) url.searchParams.set('uuid', String(customerUuid));
+  const response = await guardedFetch(url.toString(), {
+    method: 'DELETE',
+    headers: syncHeaders(),
+  });
+  const result = await response.json().catch(() => null);
+  if (!response.ok || !result?.success) {
+    throw new Error(result?.error || `تعذر حذف نسخة العملاء من السحابة (رمز ${response.status})`);
+  }
+  return result;
+}
+
+async function deleteCustomerFromCloud(customerId) {
+  const customer = db.prepare('SELECT uuid, is_synced FROM customers WHERE id = ?').get(customerId);
+  if (!customer) throw new Error('العميل غير موجود');
+  if (customer.is_synced !== 1) return { success: true, skipped: true, count: 0 };
+  return deleteCloudCustomers(customer.uuid || `cust-${customerId}`);
+}
+
+async function revokeDisclosure(userId) {
+  if (!Number.isSafeInteger(Number(userId)) || Number(userId) < 1) {
+    throw new Error('تعذر تسجيل مسؤول إيقاف المزامنة');
+  }
+
+  Settings.set(CONSENT_KEYS.version, '');
+  Settings.set(CONSENT_KEYS.revocationPending, '1');
+  try {
+    const result = await deleteCloudCustomers();
+    Settings.set(CONSENT_KEYS.revocationPending, '0');
+    Settings.set(CONSENT_KEYS.revokedAt, new Date().toISOString());
+    Settings.set(CONSENT_KEYS.revokedBy, Number(userId));
+    return { success: true, deletedCount: Number(result.count) || 0, ...getDisclosureStatus() };
+  } catch (error) {
+    logError('CloudCustomerSync:revoke', error);
+    return {
+      success: false,
+      enabled: false,
+      deletionPending: true,
+      error: `تم إيقاف المزامنة على هذا الجهاز، لكن تعذر تأكيد حذف النسخة السحابية. أعد المحاولة عند عودة الاتصال. (${error.message})`,
+    };
+  }
+}
+
 /**
  * Push all local customers to Cloudflare D1
  */
 async function pushCustomersToCloud(options = {}) {
   const onlyUnsynced = options.onlyUnsynced ?? false;
   try {
+    if (!isDisclosureAccepted()) {
+      throw new Error('يجب أن يقرأ مسؤول المحل إشعار مزامنة العملاء ويوافق عليه من الإعدادات أولًا');
+    }
     const device = getDeviceId();
     if (!device) {
       throw new Error('Device hardware ID is unavailable');
@@ -131,6 +225,9 @@ async function pushCustomersToCloud(options = {}) {
  */
 async function pullCustomersFromCloud() {
   try {
+    if (!isDisclosureAccepted()) {
+      throw new Error('يجب أن يقرأ مسؤول المحل إشعار مزامنة العملاء ويوافق عليه من الإعدادات أولًا');
+    }
     const device = getDeviceId();
     if (!device) {
       throw new Error('Device hardware ID is unavailable');
@@ -213,6 +310,7 @@ async function pullCustomersFromCloud() {
  * Sync a single customer immediately (called on create/update)
  */
 async function syncSingleCustomer(customerId) {
+  if (!isDisclosureAccepted()) return false;
   try {
     const customer = db.prepare(`
       SELECT id, uuid, name, phone, email, loyalty_points, is_active, updated_at
@@ -264,5 +362,10 @@ module.exports = {
   pushCustomersToCloud,
   pullCustomersFromCloud,
   syncSingleCustomer,
+  deleteCustomerFromCloud,
+  getDisclosureStatus,
+  acceptDisclosure,
+  revokeDisclosure,
+  isDisclosureAccepted,
   getSyncEndpoint,
 };

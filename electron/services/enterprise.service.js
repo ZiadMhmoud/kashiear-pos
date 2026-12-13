@@ -13,6 +13,7 @@ const {
   saveVariantAttributeValues,
 } = require('./enterprise/profiles');
 const {
+  getPermissionCatalog,
   getRoles,
   createRole,
   setRolePermissions,
@@ -44,6 +45,7 @@ module.exports = {
   getAutomationRules,
   createAutomationRule,
   setAutomationRuleEnabled,
+  getPermissionCatalog,
   getRoles,
   createRole,
   setRolePermissions,

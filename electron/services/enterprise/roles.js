@@ -1,6 +1,19 @@
 // Roles and the permissions a role may be granted.
 const enterpriseRepo = require('../../repositories/enterprise.repository');
 const { VALID_PERMISSIONS } = require('../../security/permissions');
+const { getSectorPermissionCatalog } = require('../../../shared/sectorPermissions.cjs');
+
+function getActiveSectorKey() {
+  try {
+    return enterpriseRepo.getActiveBusinessProfile?.()?.key || null;
+  } catch {
+    return null;
+  }
+}
+
+function getPermissionCatalog() {
+  return getSectorPermissionCatalog(getActiveSectorKey() || 'retail');
+}
 
 function getRoles() {
   return enterpriseRepo.getRoles();
@@ -30,6 +43,13 @@ function setRolePermissions(roleKey, permissions) {
   if (uniquePermissions.some((permission) => !VALID_PERMISSIONS.has(permission))) {
     throw new Error('تحتوي قائمة الصلاحيات على صلاحية غير معروفة');
   }
+  const activeSectorKey = getActiveSectorKey();
+  if (activeSectorKey) {
+    const sectorAllowed = new Set(getSectorPermissionCatalog(activeSectorKey).allPermissions);
+    if (uniquePermissions.some((permission) => !sectorAllowed.has(permission))) {
+      throw new Error('تحتوي قائمة الصلاحيات على صلاحية غير متوافقة مع القطاع الحالي');
+    }
+  }
   assertCanGrantRolePermissions(roleKey, uniquePermissions);
   return enterpriseRepo.setRolePermissions(roleKey, uniquePermissions);
 }
@@ -58,6 +78,7 @@ function assertCanGrantRolePermissions(roleKey, permissions) {
 }
 
 module.exports = {
+  getPermissionCatalog,
   getRoles,
   createRole,
   setRolePermissions,

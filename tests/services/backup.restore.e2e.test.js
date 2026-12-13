@@ -1,13 +1,19 @@
 /** @description Real shop.db (full schema) + real media files: back up, destroy, restore, and read everything back. */
-jest.mock('electron', () => ({
-  app: { relaunch: jest.fn(), exit: jest.fn() },
-  dialog: {},
-}));
+jest.mock('electron', () => {
+  const fs = require('node:fs');
+  const os = require('node:os');
+  const path = require('node:path');
+  const mockUserDataDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fox-restore-e2e-'));
+  return {
+    app: { relaunch: jest.fn(), exit: jest.fn(), getPath: jest.fn(() => mockUserDataDir) },
+    dialog: {},
+  };
+});
 
 const fs = require('node:fs');
 const path = require('node:path');
-const Database = require('better-sqlite3');
 const { db, dbPath, initDatabase, runAllMigrations } = require('../../electron/database/db');
+const { getDbKeyHex, openEncryptedDatabase } = require('../../electron/security/dbKey');
 const media = require('../../electron/services/mediaFiles');
 const backupService = require('../../electron/services/backup.service');
 
@@ -18,6 +24,13 @@ const backupFile = path.join(path.dirname(dbPath), 'restore-test-backup.db');
 beforeAll(() => {
   initDatabase();
   runAllMigrations();
+});
+
+afterAll(() => {
+  try {
+    require('../../electron/database/db').closeDatabase();
+  } catch {}
+  fs.rmSync(path.dirname(dbPath), { recursive: true, force: true });
 });
 
 test('backup then restore brings back rows and pictures', async () => {
@@ -38,7 +51,10 @@ test('backup then restore brings back rows and pictures', async () => {
   const result = await backupService.restoreDatabase(backupFile);
   expect(result.success).toBe(true);
 
-  const restored = new Database(dbPath, { readonly: true });
+  const restored = openEncryptedDatabase(dbPath, {
+    keyHex: getDbKeyHex(path.dirname(dbPath)),
+    readonly: true,
+  });
   try {
     expect(restored.prepare("SELECT value FROM settings WHERE key = 'restore_marker'").get().value).toBe('before disaster');
     expect(restored.prepare("SELECT COUNT(*) AS n FROM products WHERE name = 'بضاعة مهمة'").get().n).toBe(1);
@@ -49,7 +65,9 @@ test('backup then restore brings back rows and pictures', async () => {
 });
 
 test('legacy base64 pictures are moved out of the database and still read back', () => {
-  const live = new Database(dbPath);
+  const live = openEncryptedDatabase(dbPath, {
+    keyHex: getDbKeyHex(path.dirname(dbPath)),
+  });
   try {
     live.pragma('foreign_keys = OFF');
     live.prepare("INSERT INTO work_order_photos (work_order_id, phase, caption, data) VALUES (999, 'before', 'x', ?)").run(PNG);

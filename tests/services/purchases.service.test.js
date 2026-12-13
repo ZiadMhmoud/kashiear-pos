@@ -330,4 +330,81 @@ describe('Purchases & Supplier Payments Service — Shift & Cash Drawer Integrat
     expect(purchase.payments).toHaveLength(1);
     expect(purchase.payments[0].amount).toBe(250);
   });
+
+  describe('4. Server-Side Total Calculation (حساب الإجمالي على السيرفر)', () => {
+    test('ignores manipulated client totalAmount and computes total from items on the server', () => {
+      const res = purchasesService.createPurchase({
+        supplierId,
+        invoiceNumber: 'INV-TAMPER-1',
+        items: [
+          {
+            variant_id: variantId,
+            product_name: 'قميص قطن فاخر',
+            quantity: 3,
+            purchase_price: 200,
+          },
+          {
+            product_name: 'صنف إضافي',
+            quantity: 2,
+            purchase_price: 150,
+          },
+        ],
+        totalAmount: 1,
+        paidAmount: 400,
+        paymentMethod: 'bank_transfer',
+      });
+
+      expect(res.total).toBe(900);
+      expect(res.paid).toBe(400);
+      expect(res.remaining).toBe(500);
+      expect(res.paymentStatus).toBe('partial');
+
+      const saved = purchasesRepo.getPurchaseById(res.purchaseId);
+      expect(saved.total_amount).toBe(900);
+      expect(saved.remaining_amount).toBe(500);
+    });
+
+    test('accepts purchase without totalAmount and rejects paidAmount exceeding calculatedTotal', () => {
+      const res = purchasesService.createPurchase({
+        supplierId,
+        invoiceNumber: 'INV-NO-TOTAL',
+        items: [{
+          product_name: 'صنف بدون إجمالي مرسل',
+          quantity: 4,
+          purchase_price: 125.5,
+        }],
+        paidAmount: 502,
+        paymentMethod: 'bank_transfer',
+      });
+
+      expect(res.total).toBe(502);
+      expect(res.remaining).toBe(0);
+      expect(res.paymentStatus).toBe('paid');
+
+      expect(() => purchasesService.createPurchase({
+        supplierId,
+        invoiceNumber: 'INV-INFLATED-TOTAL',
+        items: [{
+          product_name: 'صنف',
+          quantity: 1,
+          purchase_price: 100,
+        }],
+        totalAmount: 99999,
+        paidAmount: 500,
+        paymentMethod: 'bank_transfer',
+      })).toThrow('المبلغ المدفوع يجب أن يكون بين 0 وإجمالي الفاتورة');
+    });
+
+    test('rejects non-finite quantity or purchase_price', () => {
+      expect(() => purchasesService.createPurchase({
+        supplierId,
+        items: [{ product_name: 'صنف', quantity: 'abc', purchase_price: 100 }],
+      })).toThrow('الكمية غير صحيحة');
+
+      expect(() => purchasesService.createPurchase({
+        supplierId,
+        items: [{ product_name: 'صنف', quantity: 2, purchase_price: 'abc' }],
+      })).toThrow('سعر الشراء غير صحيح');
+    });
+  });
 });

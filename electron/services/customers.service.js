@@ -79,26 +79,30 @@ function addManualDebt({ customerId, amount, notes, dueDate }) {
 
 function recordCustomerPayment({ customerId, amount, paymentMethod = 'cash', notes }) {
   const session = requireAuth();
+  const parsedCustomerId = Number(customerId);
+  if (!Number.isSafeInteger(parsedCustomerId) || parsedCustomerId <= 0) {
+    throw new Error('معرف العميل غير صالح');
+  }
 
   const activeShift = shiftsRepo.getCurrentOpenShift(session?.id);
   if (paymentMethod === 'cash' && !activeShift) {
     throw new Error('لا يمكن تسجيل سداد نقدي لعدم وجود وردية مفتوحة. يرجى فتح وردية أولاً');
   }
 
-  const customer = customersRepo.getById(customerId);
+  const customer = customersRepo.getById(parsedCustomerId);
   if (!customer) throw new Error('العميل غير موجود');
 
   const paymentAmount = Number(amount);
   if (!Number.isFinite(paymentAmount) || paymentAmount <= 0) {
     throw new Error('مبلغ السداد يجب أن يكون أكبر من الصفر');
   }
-  const balance = customersRepo.getBalance(customerId) || 0;
+  const balance = customersRepo.getBalance(parsedCustomerId) || 0;
   if (paymentAmount > balance) {
     throw new Error('مبلغ السداد لا يمكن أن يتجاوز مديونية العميل');
   }
 
   const paymentId = customersRepo.createPayment({
-    customerId,
+    customerId: parsedCustomerId,
     amount: Math.round(paymentAmount * 100) / 100,
     paymentMethod,
     notes,
@@ -109,22 +113,40 @@ function recordCustomerPayment({ customerId, amount, paymentMethod = 'cash', not
 }
 
 function getCustomerLedger(customerId) {
-  requireAuth();
-  const customer = customersRepo.getById(customerId);
+  const session = requireAuth();
+  const parsedCustomerId = Number(customerId);
+  if (!Number.isSafeInteger(parsedCustomerId) || parsedCustomerId <= 0) {
+    throw new Error('معرف العميل غير صالح');
+  }
+  const customer = customersRepo.getById(parsedCustomerId);
   if (!customer) throw new Error('العميل غير موجود');
-  const balance = customersRepo.getBalance(customerId) || 0;
+  const balance = customersRepo.getBalance(parsedCustomerId) || 0;
+  let sales = customersRepo.getCreditSales(parsedCustomerId);
+  if (session?.role !== 'admin' && session?.branchId != null) {
+    sales = sales.filter((row) => row.branch_id == null || Number(row.branch_id) === Number(session.branchId));
+  }
   return {
     customer,
     balance,
-    payments: customersRepo.getPayments(customerId),
-    sales: customersRepo.getCreditSales(customerId),
+    payments: customersRepo.getPayments(parsedCustomerId),
+    sales,
   };
 }
 
 function getCustomerRecentSales(customerId, limit = 10) {
-  requireAuth();
+  const session = requireAuth();
+  const parsedCustomerId = Number(customerId);
+  if (!Number.isSafeInteger(parsedCustomerId) || parsedCustomerId <= 0) {
+    throw new Error('معرف العميل غير صالح');
+  }
+  const customer = customersRepo.getById(parsedCustomerId);
+  if (!customer) throw new Error('العميل غير موجود');
   const count = Number.isInteger(limit) ? Math.min(Math.max(limit, 1), 500) : 10;
-  return customersRepo.getRecentSales(customerId, count);
+  const rows = customersRepo.getRecentSales(parsedCustomerId, count);
+  if (session?.role !== 'admin' && session?.branchId != null) {
+    return rows.filter((row) => row.branch_id == null || Number(row.branch_id) === Number(session.branchId));
+  }
+  return rows;
 }
 
 function getAllCustomersWithStats() {

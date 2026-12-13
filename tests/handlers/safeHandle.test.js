@@ -16,6 +16,7 @@ jest.mock('../../electron/services/auth.service', () => ({
 
 
 const authService = require('../../electron/services/auth.service');
+const { requireActiveLicense } = require('../../electron/services/licenseGuard.service');
 const { safeHandle } = require('../../electron/handlers/safeHandle');
 
 describe('safeHandle IPC session context', () => {
@@ -103,4 +104,20 @@ describe('safeHandle IPC session context', () => {
       expect(authService.requirePermission).not.toHaveBeenCalled();
     }
   );
+
+  test.each([
+    'license:exportData',
+    'license:previewData',
+    'license:exportTable',
+    'license:releaseDataPreview',
+    'license:getAgreement',
+  ])('keeps %s open when the license has expired so the owner can take their data out', async (channel) => {
+    requireActiveLicense.mockRejectedValueOnce(new Error('انتهت مدة الترخيص'));
+    const handler = jest.fn(() => 'allowed');
+    safeHandle(channel, handler);
+
+    await expect(mockRegisteredHandlers.get(channel)({ sender: { id: 1 } }, {}))
+      .resolves.toBe('allowed');
+    expect(handler).toHaveBeenCalled();
+  });
 });

@@ -30,7 +30,7 @@ const N = {
 const BIG_TABLES = ['sales', 'sale_items', 'product_variants', 'products', 'customers', 'returns', 'inventory_movements'];
 
 // ---- Instrument every statement: time it and keep its SQL for EXPLAIN. ----
-const Database = require('better-sqlite3');
+const Database = require('better-sqlite3-multiple-ciphers');
 const stats = new Map(); // sql -> { calls, ms, params }
 const origPrepare = Database.prototype.prepare;
 Database.prototype.prepare = function prepare(sql) {

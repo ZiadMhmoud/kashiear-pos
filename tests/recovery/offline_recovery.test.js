@@ -31,6 +31,11 @@ const mockBackupDbFile = path.join(mockTempDir, 'recovery_test_backup.db');
 let mockCurrentDb = new Database(mockTestDbFile);
 mockCurrentDb.pragma('foreign_keys = ON');
 
+jest.mock('electron', () => ({
+  app: { getPath: () => mockTempDir, relaunch: jest.fn(), exit: jest.fn() },
+  dialog: {},
+}));
+
 jest.mock('../../electron/database/db', () => ({
   get db() {
     return mockCurrentDb;
@@ -57,6 +62,7 @@ const productsRepo = require('../../electron/repositories/products.repository');
 const variantsRepo = require('../../electron/repositories/productVariants.repository');
 const salesRepo = require('../../electron/repositories/sales.repository');
 const shiftsRepo = require('../../electron/repositories/shifts.repository');
+const backupService = require('../../electron/services/backup.service');
 
 describe('Offline & Disaster Recovery Test Suite (العمل بدون إنترنت والتعافي من الكوارث)', () => {
   let adminRecoveryKey;
@@ -193,6 +199,29 @@ describe('Offline & Disaster Recovery Test Suite (العمل بدون إنترن
   // 4. Point-in-Time Database Backup, Crash Simulation & Full Restoration
   // =========================================================================
   describe('4. Database Disaster & Point-in-Time Backup Restoration', () => {
+    test('keeps the live database intact when the restore file is corrupt or incomplete', async () => {
+      const marker = 'live data survives rejected restore';
+      const corruptBackupPath = path.join(mockTempDir, 'corrupt_backup.db');
+      const incompleteBackupPath = path.join(mockTempDir, 'incomplete_backup.db');
+
+      mockCurrentDb.prepare(
+        "INSERT OR REPLACE INTO settings (key, value) VALUES ('restore_guard', ?)"
+      ).run(marker);
+      fs.writeFileSync(corruptBackupPath, 'not a SQLite database');
+
+      const incompleteBackupDb = new Database(incompleteBackupPath);
+      incompleteBackupDb.exec('CREATE TABLE unrelated_data (id INTEGER PRIMARY KEY)');
+      incompleteBackupDb.close();
+
+      for (const backupPath of [corruptBackupPath, incompleteBackupPath]) {
+        await expect(backupService.restoreDatabase(backupPath)).rejects.toThrow();
+        expect(mockCurrentDb.open).toBe(true);
+        expect(mockCurrentDb.prepare(
+          "SELECT value FROM settings WHERE key = 'restore_guard'"
+        ).get().value).toBe(marker);
+      }
+    });
+
     test('backs up database, survives table wipeout, and restores 100% data integrity', async () => {
       authService.login('admin', 'DeveloperRescuedPass789');
 
@@ -223,7 +252,8 @@ describe('Offline & Disaster Recovery Test Suite (العمل بدون إنترن
       expect(salesRepo.getById(saleId)).toBeDefined();
 
       // 4.2 Perform point-in-time backup to disk
-      await mockCurrentDb.backup(mockBackupDbFile);
+      const backupResult = await backupService.backupNow(mockBackupDbFile);
+      expect(backupResult.success).toBe(true);
       expect(fs.existsSync(mockBackupDbFile)).toBe(true);
 
       // 4.3 Simulate Disaster / Crash / Table Corruption
@@ -248,22 +278,18 @@ describe('Offline & Disaster Recovery Test Suite (العمل بدون إنترن
       backupDb.close();
 
       // 4.5 Restore from backup file into active database
-      const normalizedBackupPath = mockBackupDbFile.replace(/\\/g, '/');
-      mockCurrentDb.exec(`
-        ATTACH DATABASE '${normalizedBackupPath}' AS backup_db;
-        INSERT INTO products SELECT * FROM backup_db.products;
-        INSERT INTO product_variants SELECT * FROM backup_db.product_variants;
-        INSERT INTO shifts SELECT * FROM backup_db.shifts;
-        INSERT INTO sales SELECT * FROM backup_db.sales;
-        DETACH DATABASE backup_db;
-      `);
+      const restoreResult = await backupService.restoreDatabase(mockBackupDbFile);
+      expect(restoreResult.success).toBe(true);
+      mockCurrentDb = new Database(mockTestDbFile);
+      mockCurrentDb.pragma('foreign_keys = ON');
 
       // 4.6 Verify 100% Data Integrity Restored in Active System
-      expect(productsRepo.getAll().length).toBeGreaterThan(0);
-      const restoredSale = salesRepo.getById(saleId);
-      expect(restoredSale).toBeDefined();
-      expect(restoredSale.total_amount).toBe(3600);
-      expect(variantsRepo.getById(varId).stock_quantity).toBe(8); // 10 - 2
+      expect(mockCurrentDb.prepare('SELECT id FROM products WHERE id = ?').get(prodId)).toBeDefined();
+      expect(mockCurrentDb.prepare('SELECT total_amount FROM sales WHERE id = ?').get(saleId).total_amount).toBe(3600);
+      expect(mockCurrentDb.prepare(
+        'SELECT stock_quantity FROM product_variants WHERE id = ? AND product_id = ?'
+      ).get(varId, prodId).stock_quantity).toBe(8);
+      expect(mockCurrentDb.pragma('foreign_key_check')).toEqual([]);
     });
   });
 });

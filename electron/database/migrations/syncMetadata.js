@@ -37,7 +37,22 @@ const SYNC_TABLES = [
   'purchase_items',
   'inventory_movements',
   'shift_expenses',
+  // Core: employees, catalogue structure, branches, roles and the audit trail.
+  'users',
+  'categories',
+  'branches',
+  'warehouses',
+  'system_roles',
+  'role_permissions',
+  'business_profiles',
+  'attendance_records',
+  'cashier_audit_logs',
 ];
+
+// Columns that never leave the device (secrets). The server drops them again on its own; a test keeps both lists equal.
+const SYNC_EXCLUDED_COLUMNS = {
+  users: ['password_hash', 'recovery_key_hash'],
+};
 
 // Tables whose new rows cannot be touched after insert (see above).
 const FILLED_BY_INSERT = new Set(['returns']);
@@ -139,4 +154,4 @@ function ensureDeleteTombstones(database) {
   }
 }
 
-module.exports = { ensureSyncMetadata, ensureDeleteTombstones, SYNC_TABLES };
+module.exports = { ensureSyncMetadata, ensureDeleteTombstones, SYNC_TABLES, SYNC_EXCLUDED_COLUMNS };

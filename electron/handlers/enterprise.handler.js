@@ -75,6 +75,11 @@ function registerEnterpriseHandlers() {
     return enterpriseService.setAutomationRuleEnabled(id, isEnabled);
   });
 
+  safeHandle('enterprise:getPermissionCatalog', () => {
+    authService.requireAdmin();
+    return enterpriseService.getPermissionCatalog();
+  });
+
   safeHandle('enterprise:getRoles', () => {
     return enterpriseService.getRoles();
   });

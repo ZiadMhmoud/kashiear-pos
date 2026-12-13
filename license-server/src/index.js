@@ -29,10 +29,13 @@
 // (node scripts/time-server-init.js --print-secret | npx wrangler secret put TIME_SIGNING_KEY).
 
 import trackingPage from '../../shared/trackingPage.js';
+import trackingSchema from '../../shared/trackingSnapshotSchema.js';
+
+const { sanitizeTrackingSnapshot, isSnapshotExpired } = trackingSchema;
 
 const DEVICE_PATTERN = /^[0-9a-f]{64}$/;
 const NONCE_PATTERN = /^[0-9a-f]{32}$/;
-const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,40}$/;
+const TOKEN_PATTERN = /^[A-Za-z0-9_-]{16,64}$/;
 const KEY_PATTERN = /^[0-9a-f]{32,128}$/;
 const MAX_TRACK_BYTES = 1_500_000;
 // shortcut: shared addresses (mobile carriers, CGNAT) can make an honest new shop inherit a stranger's trial;
@@ -98,6 +101,67 @@ function notFoundPage() {
   );
 }
 
+function expiredPage() {
+  return new Response(
+    '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><body style="font:16px Tahoma,sans-serif;text-align:center;padding:60px 20px;background:#FFF6EA;color:#2A1D14" dir="rtl"><h2>انتهت صلاحية رابط المتابعة</h2><p>تواصل مع الورشة للحصول على رابط جديد.</p>',
+    { status: 410, headers: PAGE_HEADERS }
+  );
+}
+
+const workerRateBuckets = new Map();
+function consumeWorkerRate(key, max, windowMs, now) {
+  let rec = workerRateBuckets.get(key);
+  if (!rec || now >= rec.resetAt) {
+    if (workerRateBuckets.size > 5000) {
+      const oldest = workerRateBuckets.keys().next().value;
+      if (oldest !== undefined) workerRateBuckets.delete(oldest);
+    }
+    rec = { count: 1, resetAt: now + windowMs };
+    workerRateBuckets.set(key, rec);
+    return { allowed: true, resetAt: rec.resetAt };
+  }
+  rec.count += 1;
+  return { allowed: rec.count <= max, resetAt: rec.resetAt };
+}
+
+function workerClientKey(request) {
+  return String(request.headers.get('CF-Connecting-IP') || request.headers.get('X-Forwarded-For') || '').split(',')[0].trim();
+}
+
+function checkWorkerTrackRate(request, kind, now) {
+  const ip = workerClientKey(request);
+  if (!ip) return null; // skip global throttling when running headerless local unit tests
+  const miss = workerRateBuckets.get(`miss:${ip}`);
+  if (miss && now < miss.resetAt && miss.count > 15) {
+    return new Response(JSON.stringify({ error: 'too many requests' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(Math.max(1, Math.ceil((miss.resetAt - now) / 1000))) },
+    });
+  }
+  const max = kind === 'decision' ? 10 : 60;
+  const check = consumeWorkerRate(`${kind}:${ip}`, max, 60_000, now);
+  if (!check.allowed) {
+    return new Response(JSON.stringify({ error: 'too many requests' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(Math.max(1, Math.ceil((check.resetAt - now) / 1000))) },
+    });
+  }
+  return null;
+}
+
+function noteWorkerTrackMiss(request, now) {
+  const ip = workerClientKey(request);
+  if (!ip) return null;
+  const check = consumeWorkerRate(`miss:${ip}`, 15, 5 * 60_000, now);
+  if (!check.allowed) {
+    return new Response(JSON.stringify({ error: 'too many requests' }), {
+      status: 429,
+      headers: { 'Content-Type': 'application/json', 'Retry-After': String(Math.max(1, Math.ceil((check.resetAt - now) / 1000))) },
+    });
+  }
+  return null;
+}
+
 async function publishTracking(request, env, token, now) {
   const raw = await request.text();
   if (raw.length > MAX_TRACK_BYTES) return json({ error: 'too large' }, 413);
@@ -114,14 +178,17 @@ async function publishTracking(request, env, token, now) {
   const known = await env.DB.prepare('SELECT first_seen FROM devices WHERE device_id = ?').bind(device).first();
   if (!known) return json({ error: 'unknown device' }, 403);
 
+  const tokenHash = await sha256Hex(token);
   const keyHash = await sha256Hex(key);
-  const existing = await env.DB.prepare('SELECT key_hash FROM tracking WHERE token = ?').bind(token).first();
+  const existing = await env.DB.prepare('SELECT key_hash FROM tracking WHERE token = ?').bind(tokenHash).first();
   if (existing && existing.key_hash !== keyHash) return json({ error: 'forbidden' }, 403);
 
-  data.updated_at = String(now);
+  // Store only allowlisted customer fields and only tokenHash in D1.
+  const cleanData = sanitizeTrackingSnapshot(data, { includeDecision: false });
+  cleanData.updated_at = String(now);
   await env.DB.prepare(
     'INSERT INTO tracking (token, key_hash, data, updated_at) VALUES (?, ?, ?, ?) ON CONFLICT(token) DO UPDATE SET data = excluded.data, updated_at = excluded.updated_at'
-  ).bind(token, keyHash, JSON.stringify(data), now).run();
+  ).bind(tokenHash, keyHash, JSON.stringify(cleanData), now).run();
   await env.DB.prepare('DELETE FROM tracking WHERE updated_at < ?').bind(now - KEEP_TRACK_MS).run();
   return json({ ok: true });
 }
@@ -180,16 +247,16 @@ async function inboxRoutes(request, env, url, now) {
 }
 
 // The customer's answer to a quote, kept apart from the snapshot so republishing never erases it.
-async function decisionFor(env, token) {
-  const row = await env.DB.prepare('SELECT decision, decided_at FROM tracking_decisions WHERE token = ?').bind(token).first();
+async function decisionFor(env, tokenHash) {
+  const row = await env.DB.prepare('SELECT decision, decided_at FROM tracking_decisions WHERE token = ?').bind(tokenHash).first();
   return row || null;
 }
 
-async function trackingOwner(env, token, body) {
+async function trackingOwner(env, tokenHash, body) {
   if (!DEVICE_PATTERN.test(String(body?.device)) || !KEY_PATTERN.test(String(body?.key))) return json({ error: 'device and key are required' }, 400);
   const known = await env.DB.prepare('SELECT first_seen FROM devices WHERE device_id = ?').bind(body.device).first();
   if (!known) return json({ error: 'unknown device' }, 403);
-  const row = await env.DB.prepare('SELECT key_hash FROM tracking WHERE token = ?').bind(token).first();
+  const row = await env.DB.prepare('SELECT key_hash FROM tracking WHERE token = ?').bind(tokenHash).first();
   if (!row || row.key_hash !== (await sha256Hex(body.key))) return json({ error: 'forbidden' }, 403);
   return null;
 }
@@ -199,32 +266,38 @@ async function trackingRoutes(request, env, url, now) {
   const owned = url.pathname.match(/^\/api\/track\/([^/]+)(\/decision)?$/);
   if (owned && ((owned[2] && request.method === 'POST') || (!owned[2] && request.method === 'DELETE'))) {
     if (!TOKEN_PATTERN.test(owned[1])) return json({ error: 'bad token' }, 400);
+    const tokenHash = await sha256Hex(owned[1]);
     let body;
     try { body = JSON.parse(await request.text()); } catch { return json({ error: 'bad json' }, 400); }
-    const denied = await trackingOwner(env, owned[1], body);
+    const denied = await trackingOwner(env, tokenHash, body);
     if (denied) return denied;
     if (!owned[2]) {
-      await env.DB.prepare('DELETE FROM tracking WHERE token = ?').bind(owned[1]).run();
-      await env.DB.prepare('DELETE FROM tracking_decisions WHERE token = ?').bind(owned[1]).run();
+      await env.DB.prepare('DELETE FROM tracking WHERE token = ?').bind(tokenHash).run();
+      await env.DB.prepare('DELETE FROM tracking_decisions WHERE token = ?').bind(tokenHash).run();
       return json({ ok: true });
     }
-    const decision = await decisionFor(env, owned[1]);
-    if (decision && body.consume) await env.DB.prepare('DELETE FROM tracking_decisions WHERE token = ?').bind(owned[1]).run();
+    const decision = await decisionFor(env, tokenHash);
+    if (decision && body.consume) await env.DB.prepare('DELETE FROM tracking_decisions WHERE token = ?').bind(tokenHash).run();
     return json({ decision: decision?.decision || null, decided_at: decision?.decided_at || null });
   }
 
   const answer = url.pathname.match(/^\/t\/([^/]+)\/decision$/);
   if (answer && request.method === 'POST') {
-    if (!TOKEN_PATTERN.test(answer[1])) return json({ error: 'not found' }, 404);
+    const throttled = checkWorkerTrackRate(request, 'decision', now);
+    if (throttled) return throttled;
+    if (!TOKEN_PATTERN.test(answer[1])) return noteWorkerTrackMiss(request, now) || json({ error: 'not found' }, 404);
+    const tokenHash = await sha256Hex(answer[1]);
     let body;
     try { body = JSON.parse(await request.text()); } catch { return json({ error: 'bad json' }, 400); }
     if (!['approve', 'decline'].includes(body?.decision)) return json({ error: 'bad decision' }, 400);
-    const row = await env.DB.prepare('SELECT data FROM tracking WHERE token = ?').bind(answer[1]).first();
-    if (!row) return json({ error: 'not found' }, 404);
+    const row = await env.DB.prepare('SELECT data FROM tracking WHERE token = ?').bind(tokenHash).first();
+    if (!row) return noteWorkerTrackMiss(request, now) || json({ error: 'not found' }, 404);
+    const parsed = JSON.parse(row.data);
+    if (isSnapshotExpired(parsed, now)) return json({ error: 'expired', expired: true }, 410);
     // only while the workshop is really waiting for the answer
-    if (JSON.parse(row.data).order?.status !== 'awaiting_approval') return json({ error: 'not waiting for approval' }, 409);
-    await env.DB.prepare('INSERT OR IGNORE INTO tracking_decisions (token, decision, decided_at) VALUES (?, ?, ?)').bind(answer[1], body.decision, now).run();
-    const saved = await decisionFor(env, answer[1]);
+    if (parsed.order?.status !== 'awaiting_approval') return json({ error: 'not waiting for approval' }, 409);
+    await env.DB.prepare('INSERT OR IGNORE INTO tracking_decisions (token, decision, decided_at) VALUES (?, ?, ?)').bind(tokenHash, body.decision, now).run();
+    const saved = await decisionFor(env, tokenHash);
     return json({ ok: true, decision: saved?.decision || body.decision });
   }
 
@@ -235,12 +308,16 @@ async function trackingRoutes(request, env, url, now) {
   }
   const page = url.pathname.match(/^\/t\/([^/]+)(\/data)?$/);
   if (page && request.method === 'GET') {
-    if (!TOKEN_PATTERN.test(page[1])) return notFoundPage();
-    const row = await env.DB.prepare('SELECT data FROM tracking WHERE token = ?').bind(page[1]).first();
-    if (!row) return page[2] ? json({ error: 'not found' }, 404) : notFoundPage();
-    const data = JSON.parse(row.data);
-    const decision = await decisionFor(env, page[1]);
-    if (decision) data.decision = decision.decision;
+    const throttled = checkWorkerTrackRate(request, 'read', now);
+    if (throttled) return throttled;
+    if (!TOKEN_PATTERN.test(page[1])) return noteWorkerTrackMiss(request, now) || notFoundPage();
+    const tokenHash = await sha256Hex(page[1]);
+    const row = await env.DB.prepare('SELECT data FROM tracking WHERE token = ?').bind(tokenHash).first();
+    if (!row) return noteWorkerTrackMiss(request, now) || (page[2] ? json({ error: 'not found' }, 404) : notFoundPage());
+    const rawData = JSON.parse(row.data);
+    if (isSnapshotExpired(rawData, now)) return page[2] ? json({ error: 'expired', expired: true }, 410) : expiredPage();
+    const decision = await decisionFor(env, tokenHash);
+    const data = sanitizeTrackingSnapshot({ ...rawData, ...(decision ? { decision: decision.decision } : {}) }, { includeDecision: true });
     if (page[2]) return new Response(JSON.stringify(data), { headers: { 'Content-Type': 'application/json', 'Cache-Control': 'no-store', 'X-Robots-Tag': 'noindex' } });
     return new Response(trackingPage.renderTrackingHtml(data, { pollUrl: `/t/${page[1]}/data`, decisionUrl: `/t/${page[1]}/decision` }), { headers: PAGE_HEADERS });
   }
@@ -498,6 +575,20 @@ async function customerSyncRoutes(request, env, url, now) {
     return json({ success: true, count: statements.length, syncedAt: now });
   }
 
+  // DELETE: remove one anonymized customer or the whole device archive.
+  if (request.method === 'DELETE') {
+    const device = url.searchParams.get('device') || '';
+    const uuid = url.searchParams.get('uuid');
+    const denied = await customerSyncOwner(request, env, device);
+    if (denied) return denied;
+    if (uuid && uuid.length > 200) return json({ error: 'invalid customer id' }, 400);
+
+    const result = uuid
+      ? await env.DB.prepare('DELETE FROM cloud_customers WHERE device_id = ? AND uuid = ?').bind(device, uuid).run()
+      : await env.DB.prepare('DELETE FROM cloud_customers WHERE device_id = ?').bind(device).run();
+    return json({ success: true, count: Number(result?.meta?.changes) || 0, deletedAt: now });
+  }
+
   // GET: Pull customers from cloud
   if (request.method === 'GET') {
     const device = url.searchParams.get('device') || '';
@@ -608,8 +699,35 @@ const MAX_ERROR_BYTES = 32_000;
 const MAX_ERROR_ITEMS = 20;
 const MAX_ERRORS_PER_HOUR = 200;
 const KEEP_ERRORS_MS = 30 * 24 * 3600 * 1000;
+// Security events ("security:<event>") are kept longer: a breach is often found months later.
+const KEEP_SECURITY_MS = 180 * 24 * 3600 * 1000;
+const MAX_SECURITY_ALERTS_PER_HOUR = 10;
 
-async function errorRoutes(request, env, url, now) {
+// Telegram alert; no-op until TELEGRAM_BOT_TOKEN and TELEGRAM_CHAT_ID are set as Worker secrets.
+async function sendAlert(env, text) {
+  if (!env.TELEGRAM_BOT_TOKEN || !env.TELEGRAM_CHAT_ID) return;
+  try {
+    await fetch(`https://api.telegram.org/bot${env.TELEGRAM_BOT_TOKEN}/sendMessage`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: env.TELEGRAM_CHAT_ID, text: text.slice(0, 3500) }),
+    });
+  } catch {
+    // an alert failing must never fail the report
+  }
+}
+
+// Daily digest (cron): how many security events each device raised in the last 24 hours.
+export async function securityDigest(env, now = Date.now()) {
+  const { results } = await env.DB.prepare(
+    "SELECT substr(device_id,1,8) AS hwid, context, SUM(count) AS n FROM error_reports WHERE context LIKE 'security:%' AND created_at > ? GROUP BY device_id, context ORDER BY n DESC LIMIT 30"
+  ).bind(now - 24 * 3600 * 1000).all();
+  if (!results?.length) return 0;
+  await sendAlert(env, ['Fox security digest (24h)', ...results.map((r) => `${r.hwid} ${r.context} x${r.n}`)].join('\n'));
+  return results.length;
+}
+
+async function errorRoutes(request, env, url, now, ctx) {
   if (url.pathname !== '/api/errors') return null;
   if (request.method !== 'POST') return json({ error: 'not found' }, 404);
   const raw = await request.text();
@@ -631,6 +749,11 @@ async function errorRoutes(request, env, url, now) {
   if (room <= 0) return json({ error: 'rate limited' }, 429);
 
   const version = String(body.version || '').slice(0, 32);
+  const securityItems = items.slice(0, room).filter((item) => String(item?.context || '').startsWith('security:'));
+  const sentAlerts = securityItems.length
+    ? Number((await env.DB.prepare("SELECT COUNT(*) AS n FROM error_reports WHERE device_id = ? AND context LIKE 'security:%' AND created_at > ?")
+      .bind(device, now - 3600 * 1000).first())?.n || 0)
+    : 0;
   const insert = env.DB.prepare(
     'INSERT INTO error_reports (device_id, version, context, message, stack, count, created_at) VALUES (?, ?, ?, ?, ?, ?, ?)'
   );
@@ -644,7 +767,16 @@ async function errorRoutes(request, env, url, now) {
     now,
   ));
   await env.DB.batch(rows);
-  await env.DB.prepare('DELETE FROM error_reports WHERE created_at < ?').bind(now - KEEP_ERRORS_MS).run();
+  await env.DB.prepare("DELETE FROM error_reports WHERE (context NOT LIKE 'security:%' AND created_at < ?) OR created_at < ?")
+    .bind(now - KEEP_ERRORS_MS, now - KEEP_SECURITY_MS).run();
+  // Throttled per device so one noisy machine cannot flood the chat.
+  const alertable = securityItems.slice(0, Math.max(0, MAX_SECURITY_ALERTS_PER_HOUR - sentAlerts));
+  if (alertable.length) {
+    const text = ['Fox security alert', `device ${device.slice(0, 8)} v${version}`,
+      ...alertable.map((item) => `${String(item.context).slice(0, 60)} x${Math.max(1, Number(item.count) || 1)} ${String(item.message || '').slice(0, 120)}`)].join('\n');
+    const pending = sendAlert(env, text);
+    if (ctx?.waitUntil) ctx.waitUntil(pending); else await pending;
+  }
   return json({ ok: true, stored: rows.length });
 }
 
@@ -738,7 +870,7 @@ function safeJsonArray(text) {
   }
 }
 
-export async function handle(request, env, now = Date.now()) {
+export async function handle(request, env, now = Date.now(), ctx) {
   const url = new URL(request.url);
   const tracked = await trackingRoutes(request, env, url, now);
   if (tracked) return tracked;
@@ -752,7 +884,7 @@ export async function handle(request, env, now = Date.now()) {
   if (customers) return customers;
   const subscription = await subscriptionRoutes(request, env, url, now);
   if (subscription) return subscription;
-  const errors = await errorRoutes(request, env, url, now);
+  const errors = await errorRoutes(request, env, url, now, ctx);
   if (errors) return errors;
   const reviews = await reviewRoutes(request, env, url, now);
   if (reviews) return reviews;
@@ -797,5 +929,6 @@ export async function handle(request, env, now = Date.now()) {
 }
 
 export default {
-  fetch: (request, env) => handle(request, env),
+  fetch: (request, env, ctx) => handle(request, env, Date.now(), ctx),
+  scheduled: (event, env, ctx) => { ctx.waitUntil(securityDigest(env)); },
 };

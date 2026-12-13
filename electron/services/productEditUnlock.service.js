@@ -15,6 +15,7 @@
  * - Wrong codes are counted per user and lock the unlock form for a while.
  */
 const bcrypt = require('bcryptjs');
+const { hashPassword } = require('../security/passwordHash');
 const usersRepo = require('../repositories/users.repository');
 const productLog = require('../repositories/productChangeLog.repository');
 
@@ -27,7 +28,7 @@ const failures = new Map(); // userId -> { count, lockedUntil }
 
 let cachedDummyHash = null;
 function dummyHash() {
-  if (!cachedDummyHash) cachedDummyHash = bcrypt.hashSync(require('node:crypto').randomBytes(16).toString('hex'), 10);
+  if (!cachedDummyHash) cachedDummyHash = hashPassword(require('node:crypto').randomBytes(16).toString('hex'));
   return cachedDummyHash;
 }
 

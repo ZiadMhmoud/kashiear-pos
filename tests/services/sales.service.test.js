@@ -338,7 +338,11 @@ describe('sales.service.createSale packages and commissions', () => {
       expect(salesRepo.createSaleItem).toHaveBeenCalledWith(42, expect.objectContaining({ variantId: 1, quantity: 2, unitPrice: 55 }));
       expect(salesRepo.createSaleItem).toHaveBeenCalledWith(42, expect.objectContaining({ variantId: 2, unitPrice: 250 }));
       expect(salesRepo.createSale).toHaveBeenCalledWith(expect.objectContaining({ customerId: 11 }));
-      expect(workshop.settleOrder).toHaveBeenCalledWith(5, 42);
+      expect(workshop.settleOrder).toHaveBeenCalledWith(
+        5,
+        42,
+        expect.objectContaining({ id: 7, role: 'cashier' })
+      );
     });
 
     test('an order that cannot be billed (not ready, already paid) saves no sale', () => {

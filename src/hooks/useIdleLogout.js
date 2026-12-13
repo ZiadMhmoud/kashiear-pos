@@ -6,7 +6,9 @@ const ACTIVITY_EVENTS = ['mousedown', 'keydown', 'wheel', 'touchstart'];
 // minutes <= 0 or enabled=false turns it off.
 export default function useIdleLogout(enabled, minutes, onIdle) {
   const onIdleRef = useRef(onIdle);
-  onIdleRef.current = onIdle;
+  useEffect(() => {
+    onIdleRef.current = onIdle;
+  }, [onIdle]);
   useEffect(() => {
     if (!enabled || !(minutes > 0)) return undefined;
     let timer;

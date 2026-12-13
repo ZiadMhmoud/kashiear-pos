@@ -8,7 +8,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link href="https://fonts.googleapis.com/css2?family=Cairo:wght@400;600;700;800&display=swap" rel="stylesheet">
-  <style>
+  <style nonce="__CSP_NONCE__">
     :root {
       --bg: #0d0e12;
       --card: #151821;
@@ -158,7 +158,7 @@
         <input type="password" id="password" placeholder="••••••••" autocomplete="current-password">
       </div>
       
-      <button class="btn" id="login-btn" onclick="handleLogin()">
+      <button class="btn" id="login-btn" type="button">
         <span>تسجيل الدخول للموبايل</span>
       </button>
     </div>
@@ -175,16 +175,16 @@
         </div>
       </div>
       <div class="header-actions">
-        <button class="icon-btn" onclick="fetchDashboardData()" title="تحديث">🔄</button>
-        <button class="icon-btn" onclick="handleLogout()" title="خروج">🚪</button>
+        <button class="icon-btn" id="refresh-btn" type="button" title="تحديث">🔄</button>
+        <button class="icon-btn" id="logout-btn" type="button" title="خروج">🚪</button>
       </div>
     </header>
 
     <!-- Filter chips -->
     <div class="filter-bar">
-      <div class="filter-chip active" onclick="setPeriod('today', this)">اليوم</div>
-      <div class="filter-chip" onclick="setPeriod('week', this)">آخر 7 أيام</div>
-      <div class="filter-chip" onclick="setPeriod('month', this)">هذا الشهر</div>
+      <button class="filter-chip active" type="button" data-period="today">اليوم</button>
+      <button class="filter-chip" type="button" data-period="week">آخر 7 أيام</button>
+      <button class="filter-chip" type="button" data-period="month">هذا الشهر</button>
     </div>
 
     <!-- KPIs -->
@@ -236,19 +236,44 @@
 
   <div id="toast" class="toast"></div>
 
-  <script>
-    let token = localStorage.getItem('fox_token') || '';
+  <script nonce="__CSP_NONCE__">
+    let currentUser = null;
+    let csrfToken = '';
     let currentPeriod = 'today';
     let autoRefreshTimer = null;
 
+    function createEl(tag, className, text) {
+      const node = document.createElement(tag);
+      if (className) node.className = className;
+      if (text !== undefined && text !== null) node.textContent = String(text);
+      return node;
+    }
+
+    function createEmptyMessage(text, colorVar) {
+      const div = createEl('div', '', text);
+      div.style.padding = '10px 18px';
+      div.style.color = colorVar || 'var(--text-muted)';
+      div.style.fontSize = '13px';
+      return div;
+    }
+
     function showToast(msg) {
       const t = document.getElementById('toast');
-      t.innerText = msg; t.style.display = 'block';
+      t.textContent = String(msg ?? '');
+      t.style.display = 'block';
       setTimeout(() => { t.style.display = 'none'; }, 3000);
     }
 
-    function checkAuth() {
-      if (token) {
+    function applyUserProfile(user) {
+      currentUser = user || null;
+      if (currentUser?.username) {
+        document.getElementById('user-display').textContent = currentUser.username;
+        document.getElementById('avatar-letter').textContent = currentUser.username[0].toUpperCase();
+      }
+    }
+
+    function updateAuthView() {
+      if (currentUser) {
         document.getElementById('login-screen').style.display = 'none';
         document.getElementById('dashboard-screen').style.display = 'block';
         fetchDashboardData();
@@ -260,47 +285,107 @@
       }
     }
 
+    async function ensureCsrfToken(forceRefresh = false) {
+      if (csrfToken && !forceRefresh) return csrfToken;
+      const res = await fetch('/api/auth/csrf-token', { credentials: 'same-origin' });
+      const data = await res.json().catch(() => ({}));
+      if (data?.csrfToken) csrfToken = data.csrfToken;
+      return csrfToken;
+    }
+
+    async function checkAuth() {
+      try {
+        const res = await fetch('/api/auth/me', { credentials: 'same-origin' });
+        if (res.ok) {
+          const data = await res.json();
+          if (data?.user) {
+            applyUserProfile(data.user);
+            await ensureCsrfToken(true);
+            updateAuthView();
+            return;
+          }
+        }
+      } catch (err) {
+        console.error(err);
+      }
+      applyUserProfile(null);
+      updateAuthView();
+    }
+
     async function handleLogin() {
       const u = document.getElementById('username').value.trim();
       const p = document.getElementById('password').value;
       if (!u || !p) return showToast('أدخل اسم المستخدم وكلمة المرور');
 
       const btn = document.getElementById('login-btn');
-      btn.innerText = 'جاري الاتصال...'; btn.disabled = true;
+      btn.textContent = 'جاري الاتصال...';
+      btn.disabled = true;
 
       try {
+        const tokenHeader = await ensureCsrfToken(true);
         const res = await fetch('/api/auth/login', {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ username: u, password: p })
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(tokenHeader ? { 'X-CSRF-Token': tokenHeader } : {}),
+          },
+          body: JSON.stringify({ username: u, password: p, useCookie: true }),
         });
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || 'فشل تسجيل الدخول');
 
-        token = data.token;
-        localStorage.setItem('fox_token', token);
-        localStorage.setItem('fox_user', JSON.stringify(data.user));
-        document.getElementById('user-display').innerText = data.user.username;
-        document.getElementById('avatar-letter').innerText = data.user.username[0].toUpperCase();
-        checkAuth();
+        if (data.csrfToken) csrfToken = data.csrfToken;
+        applyUserProfile(data.user);
+        document.getElementById('password').value = '';
+        updateAuthView();
         showToast('تم تسجيل الدخول بنجاح');
       } catch (e) {
         showToast(e.message);
       } finally {
-        btn.innerText = 'تسجيل الدخول للموبايل'; btn.disabled = false;
+        btn.textContent = 'تسجيل الدخول للموبايل';
+        btn.disabled = false;
       }
     }
 
-    function handleLogout() {
-      token = '';
-      localStorage.removeItem('fox_token');
-      localStorage.removeItem('fox_user');
-      checkAuth();
+    async function handleLogout() {
+      try {
+        let tokenHeader = await ensureCsrfToken();
+        let res = await fetch('/api/auth/logout', {
+          method: 'POST',
+          credentials: 'same-origin',
+          headers: {
+            'Content-Type': 'application/json',
+            'X-Requested-With': 'XMLHttpRequest',
+            ...(tokenHeader ? { 'X-CSRF-Token': tokenHeader } : {}),
+          },
+          body: JSON.stringify({}),
+        });
+        if (res.status === 403) {
+          tokenHeader = await ensureCsrfToken(true);
+          await fetch('/api/auth/logout', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: {
+              'Content-Type': 'application/json',
+              'X-Requested-With': 'XMLHttpRequest',
+              ...(tokenHeader ? { 'X-CSRF-Token': tokenHeader } : {}),
+            },
+            body: JSON.stringify({}),
+          });
+        }
+      } catch {
+        // Proceed with local UI logout even if network failed
+      }
+      csrfToken = '';
+      applyUserProfile(null);
+      updateAuthView();
     }
 
     function getDateRange() {
       const now = new Date();
-      let fromDate = new Date();
+      const fromDate = new Date();
 
       if (currentPeriod === 'today') {
         fromDate.setHours(0, 0, 0, 0);
@@ -315,91 +400,105 @@
 
     function setPeriod(period, el) {
       currentPeriod = period;
-      document.querySelectorAll('.filter-chip').forEach(c => c.classList.remove('active'));
+      document.querySelectorAll('.filter-chip').forEach((c) => c.classList.remove('active'));
       el.classList.add('active');
       fetchDashboardData();
     }
 
     async function apiGet(endpoint) {
-      const res = await fetch(endpoint, {
-        headers: { 'Authorization': `Bearer ${token}` }
-      });
+      const res = await fetch(endpoint, { credentials: 'same-origin' });
       if (res.status === 401 || res.status === 403) {
-        handleLogout();
+        applyUserProfile(null);
+        updateAuthView();
         throw new Error('انتهت الجلسة');
       }
       return res.json();
     }
 
     async function fetchDashboardData() {
-      if (!token) return;
+      if (!currentUser) return;
       const { from, to } = getDateRange();
 
       try {
         // 1. Summary
         const summary = await apiGet(`/api/admin/mobile/summary?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}`);
-        document.getElementById('kpi-net-sales').innerText = (summary.netSales || 0).toLocaleString('ar-EG') + ' ج.م';
-        document.getElementById('kpi-gross-sub').innerText = `إجمالي المبيعات: ${(summary.grossSales || 0).toLocaleString('ar-EG')} ج.م`;
-        document.getElementById('kpi-profit').innerText = (summary.profit || 0).toLocaleString('ar-EG') + ' ج.م';
-        document.getElementById('kpi-invoices').innerText = (summary.invoiceCount || 0).toLocaleString('ar-EG');
-        document.getElementById('kpi-refunds').innerText = `مرتجع: ${summary.returnCount || 0} (${(summary.refunds || 0).toLocaleString('ar-EG')} ج.م)`;
+        document.getElementById('kpi-net-sales').textContent = `${(summary.netSales || 0).toLocaleString('ar-EG')} ج.م`;
+        document.getElementById('kpi-gross-sub').textContent = `إجمالي المبيعات: ${(summary.grossSales || 0).toLocaleString('ar-EG')} ج.م`;
+        document.getElementById('kpi-profit').textContent = `${(summary.profit || 0).toLocaleString('ar-EG')} ج.م`;
+        document.getElementById('kpi-invoices').textContent = (summary.invoiceCount || 0).toLocaleString('ar-EG');
+        document.getElementById('kpi-refunds').textContent = `مرتجع: ${summary.returnCount || 0} (${(summary.refunds || 0).toLocaleString('ar-EG')} ج.م)`;
 
         // 2. Open Shifts
         const shifts = await apiGet('/api/admin/mobile/open-shifts');
         const shiftsDiv = document.getElementById('shifts-list');
-        document.getElementById('shifts-count').innerText = `${shifts.length} وردية مفتوحة`;
+        shiftsDiv.replaceChildren();
+        document.getElementById('shifts-count').textContent = `${shifts.length} وردية مفتوحة`;
         if (shifts.length === 0) {
-          shiftsDiv.innerHTML = '<div style="padding: 10px 18px; color: var(--text-muted); font-size: 13px;">لا توجد ورديات مفتوحة حالياً</div>';
+          shiftsDiv.appendChild(createEmptyMessage('لا توجد ورديات مفتوحة حالياً'));
         } else {
-          shiftsDiv.innerHTML = shifts.map(s => `
-            <div class="shift-card">
-              <div>
-                <div class="shift-cashier">${s.opened_by_name || 'كاشير'}</div>
-                <div class="shift-station">${s.pos_station || 'نقطة البيع 1'} · ${new Date(s.start_time).toLocaleTimeString('ar-EG', {hour: '2-digit', minute:'2-digit'})}</div>
-              </div>
-              <div class="shift-cash">
-                <div class="shift-cash-val">${((Number(s.opening_cash) || 0) + (Number(s.total_cash_sales) || 0) - (Number(s.total_refunds) || 0)).toLocaleString('ar-EG')} ج.م</div>
-                <div class="shift-cash-label">النقد الحالي في الدرج</div>
-              </div>
-            </div>
-          `).join('');
+          for (const s of shifts) {
+            const card = createEl('div', 'shift-card');
+            const info = createEl('div');
+            info.appendChild(createEl('div', 'shift-cashier', s.opened_by_name || 'كاشير'));
+            const timeText = new Date(s.start_time).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+            info.appendChild(createEl('div', 'shift-station', `${s.pos_station || 'نقطة البيع 1'} · ${timeText}`));
+
+            const cash = createEl('div', 'shift-cash');
+            const cashVal = ((Number(s.opening_cash) || 0) + (Number(s.total_cash_sales) || 0) - (Number(s.total_refunds) || 0)).toLocaleString('ar-EG');
+            cash.appendChild(createEl('div', 'shift-cash-val', `${cashVal} ج.م`));
+            cash.appendChild(createEl('div', 'shift-cash-label', 'النقد الحالي في الدرج'));
+
+            card.append(info, cash);
+            shiftsDiv.appendChild(card);
+          }
         }
 
         // 3. Recent Sales
         const sales = await apiGet(`/api/admin/mobile/sales?from=${encodeURIComponent(from)}&to=${encodeURIComponent(to)}&limit=15`);
         const salesDiv = document.getElementById('sales-list');
+        salesDiv.replaceChildren();
         if (!sales || sales.length === 0) {
-          salesDiv.innerHTML = '<div style="padding: 10px 18px; color: var(--text-muted); font-size: 13px;">لا توجد فواتير في هذه الفترة</div>';
+          salesDiv.appendChild(createEmptyMessage('لا توجد فواتير في هذه الفترة'));
         } else {
-          salesDiv.innerHTML = sales.slice(0, 10).map(s => `
-            <div class="sale-item">
-              <div>
-                <div class="sale-inv">فاتورة #${s.invoice_number || s.uuid.slice(0, 8)}</div>
-                <div class="sale-time">${new Date(s.created_at).toLocaleTimeString('ar-EG', {hour:'2-digit', minute:'2-digit'})} · ${s.customer_name || 'عميل نقدي'}</div>
-                <span class="sale-method">${s.payment_method === 'cash' ? 'نقدي' : (s.payment_method === 'card' ? 'بطاقة' : s.payment_method)}</span>
-              </div>
-              <div class="sale-total">${Number(s.total_amount).toLocaleString('ar-EG')} ج.م</div>
-            </div>
-          `).join('');
+          for (const s of sales.slice(0, 10)) {
+            const item = createEl('div', 'sale-item');
+            const left = createEl('div');
+            const invLabel = s.invoice_number || (s.uuid ? String(s.uuid).slice(0, 8) : '');
+            left.appendChild(createEl('div', 'sale-inv', `فاتورة #${invLabel}`));
+            const timeText = new Date(s.created_at).toLocaleTimeString('ar-EG', { hour: '2-digit', minute: '2-digit' });
+            left.appendChild(createEl('div', 'sale-time', `${timeText} · ${s.customer_name || 'عميل نقدي'}`));
+            const methodLabel = s.payment_method === 'cash' ? 'نقدي' : (s.payment_method === 'card' ? 'بطاقة' : s.payment_method);
+            left.appendChild(createEl('span', 'sale-method', methodLabel));
+
+            const right = createEl('div', 'sale-total', `${Number(s.total_amount).toLocaleString('ar-EG')} ج.م`);
+            item.append(left, right);
+            salesDiv.appendChild(item);
+          }
         }
 
         // 4. Low Stock
         const lowStock = await apiGet('/api/admin/mobile/low-stock');
         const stockDiv = document.getElementById('stock-list');
+        stockDiv.replaceChildren();
         if (!lowStock || lowStock.length === 0) {
-          stockDiv.innerHTML = '<div style="padding: 10px 18px; color: var(--success); font-size: 13px;">المخزون ممتاز، لا توجد نواقص</div>';
+          stockDiv.appendChild(createEmptyMessage('المخزون ممتاز، لا توجد نواقص', 'var(--success)'));
         } else {
-          stockDiv.innerHTML = lowStock.slice(0, 8).map(p => `
-            <div class="stock-item">
-              <div>
-                <div class="stock-name">${p.product_name}</div>
-                <div class="stock-variant">${p.size ? 'المقاس: ' + p.size : ''} ${p.color ? 'اللون: ' + p.color : ''} ${p.sku ? '('+p.sku+')' : ''}</div>
-              </div>
-              <div class="stock-qty">باقي: ${p.stock_quantity}</div>
-            </div>
-          `).join('');
-        }
+          for (const p of lowStock.slice(0, 8)) {
+            const item = createEl('div', 'stock-item');
+            const left = createEl('div');
+            left.appendChild(createEl('div', 'stock-name', p.product_name || ''));
+            const variantParts = [
+              p.size ? `المقاس: ${p.size}` : '',
+              p.color ? `اللون: ${p.color}` : '',
+              p.sku ? `(${p.sku})` : '',
+            ].filter(Boolean).join(' ');
+            left.appendChild(createEl('div', 'stock-variant', variantParts));
 
+            const right = createEl('div', 'stock-qty', `باقي: ${p.stock_quantity}`);
+            item.append(left, right);
+            stockDiv.appendChild(item);
+          }
+        }
       } catch (err) {
         console.error(err);
       }
@@ -407,12 +506,22 @@
 
     function startAutoRefresh() {
       if (autoRefreshTimer) clearInterval(autoRefreshTimer);
-      autoRefreshTimer = setInterval(fetchDashboardData, 15000); // تحديث تلقائي كل 15 ثانية
+      autoRefreshTimer = setInterval(fetchDashboardData, 15000);
     }
 
     function stopAutoRefresh() {
       if (autoRefreshTimer) clearInterval(autoRefreshTimer);
     }
+
+    document.getElementById('login-btn').addEventListener('click', handleLogin);
+    document.getElementById('password').addEventListener('keydown', (e) => {
+      if (e.key === 'Enter') handleLogin();
+    });
+    document.getElementById('refresh-btn').addEventListener('click', fetchDashboardData);
+    document.getElementById('logout-btn').addEventListener('click', handleLogout);
+    document.querySelectorAll('.filter-chip').forEach((chip) => {
+      chip.addEventListener('click', () => setPeriod(chip.dataset.period, chip));
+    });
 
     // Startup
     checkAuth();

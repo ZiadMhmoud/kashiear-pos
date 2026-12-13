@@ -1,6 +1,12 @@
 const express = require('express');
 const router = express.Router();
 const subscriptionsService = require('../electron/services/subscriptions.service');
+const {
+  validateExpress,
+  packageCreateBodySchema,
+  subscriptionCreateBodySchema,
+  subscriptionFreezeBodySchema,
+} = require('../electron/validators/zod');
 
 router.get('/packages', (req, res, next) => {
   try {
@@ -10,7 +16,7 @@ router.get('/packages', (req, res, next) => {
   }
 });
 
-router.post('/packages', (req, res, next) => {
+router.post('/packages', validateExpress({ body: packageCreateBodySchema }), (req, res, next) => {
   try {
     const newPackage = subscriptionsService.createPackage(req.body);
     res.status(201).json({ success: true, package: newPackage });
@@ -35,7 +41,7 @@ router.get('/subscriptions/stats', (req, res, next) => {
   }
 });
 
-router.post('/subscriptions', (req, res, next) => {
+router.post('/subscriptions', validateExpress({ body: subscriptionCreateBodySchema }), (req, res, next) => {
   try {
     const sub = subscriptionsService.subscribeCustomer(req.body);
     res.status(201).json({ success: true, subscription: sub });
@@ -44,7 +50,7 @@ router.post('/subscriptions', (req, res, next) => {
   }
 });
 
-router.post('/subscriptions/freeze', (req, res, next) => {
+router.post('/subscriptions/freeze', validateExpress({ body: subscriptionFreezeBodySchema }), (req, res, next) => {
   try {
     const { subscriptionId, reason } = req.body;
     const result = subscriptionsService.freezeSubscription(subscriptionId, reason);

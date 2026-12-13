@@ -13,16 +13,17 @@ import RateLimitNotice from './components/RateLimitNotice.jsx';
 import ConnectionBadge from './components/ConnectionBadge.jsx';
 import LicenseLockScreen from './components/LicenseLockScreen.jsx';
 import LicenseBanner from './components/LicenseBanner.jsx';
+import ClockSkewGuard from './components/ClockSkewGuard.jsx';
 import LicenseCertificateModal from './components/LicenseCertificateModal.jsx';
 import { UserProvider, useUser } from './contexts/UserContext.jsx';
 import { SettingsProvider, useSettings } from './contexts/SettingsContext.jsx';
 import { BusinessProfileProvider, useBusinessProfile } from './contexts/BusinessProfileContext.jsx';
 import { NotificationsProvider } from './contexts/NotificationsContext.jsx';
+import { MobileScannerProvider } from './contexts/MobileScannerContext.jsx';
 import ThreeLoadingScreen from './components/ThreeLoadingScreen.jsx';
 import { isBusinessProfilePageEnabled } from './utils/businessProfilePages.js';
 import PageTutorial from './components/PageTutorial.jsx';
-import AdaptiveSmartDock from './components/AdaptiveSmartDock.jsx';
-import { hasPermission } from './utils/accessControl.js';
+import { canAccessPage, isAdminUser, resolveRoutePageFromLocation } from './utils/accessControl.js';
 import useRealtimeSync from './hooks/useRealtimeSync.js';
 import * as inventoryApi from './api/inventory.js';
 import * as licenseApi from './api/license.js';
@@ -34,10 +35,12 @@ import { releaseBrandForSector } from './lib/theme.js';
 import LegalFeedbackHost from './components/legal/legalFeedback.jsx';
 import * as notificationsApi from './api/notifications.js';
 import PageErrorBoundary from './components/system/PageErrorBoundary.jsx';
+import UnauthorizedPage from './components/system/UnauthorizedPage.jsx';
 
 // التحميل الكسول للصفحات الإدارية لتسريع فتح البرنامج وتقليل حجم الحزمة الأولى
 const TodayPage = lazy(() => import('./pages/TodayPage.jsx'));
 const ProductsPage = lazy(() => import('./pages/ProductsPage.jsx'));
+const MenuPage = lazy(() => import('./pages/MenuPage.jsx'));
 const InventoryManagementPage = lazy(() => import('./pages/InventoryManagementPage.jsx'));
 const AppointmentsPage = lazy(() => import('./pages/AppointmentsPage.jsx'));
 const CRMPage = lazy(() => import('./pages/CRMPage.jsx'));
@@ -53,6 +56,9 @@ const SettingsPage = lazy(() => import('./pages/SettingsPage.jsx'));
 const ProfilePage = lazy(() => import('./pages/ProfilePage.jsx'));
 const KitchenDisplayPage = lazy(() => import('./pages/KitchenDisplayPage.jsx'));
 const ReservationsPage = lazy(() => import('./pages/ReservationsPage.jsx'));
+const DeliveryInboxPage = lazy(() => import('./pages/DeliveryInboxPage.jsx'));
+const FoodCostPage = lazy(() => import('./pages/FoodCostPage.jsx'));
+const WastePage = lazy(() => import('./pages/WastePage.jsx'));
 const BatchesPage = lazy(() => import('./pages/BatchesPage.jsx'));
 const SubscriptionsPage = lazy(() => import('./pages/SubscriptionsPage.jsx'));
 const VehiclesPage = lazy(() => import('./pages/VehiclesPage.jsx'));
@@ -70,15 +76,17 @@ const WebhooksPage = lazy(() => import('./pages/WebhooksPage.jsx'));
 const CasesPage = lazy(() => import('./pages/CasesPage.jsx'));
 const CourtsPage = lazy(() => import('./pages/CourtsPage.jsx'));
 const SalonPage = lazy(() => import('./pages/SalonPage.jsx'));
+const UpdatesPage = lazy(() => import('./pages/UpdatesPage.jsx'));
 
 function AppContent() {
   useRealtimeSync();
-  const { currentUser, setCurrentUser, logout, setupRequired, loadingSession, handleSecurityBreach } = useUser();
+  const { currentUser, setCurrentUser, logout, setupRequired, loadingSession } = useUser();
   const { configuration, isModuleEnabled } = useBusinessProfile();
   const { settings } = useSettings();
   const profileKey = configuration?.profile?.key || settings?.business_type || settings?.onboarding_sector || 'retail';
   const defaultPage = profileKey === 'law_firm' ? 'today' : profileKey === 'crm' ? 'crm' : 'pos';
-  const [activePage, setActivePage] = useState(defaultPage);
+  const [activePage, setActivePage] = useState(() => resolveRoutePageFromLocation(window.location) || defaultPage);
+  const prevDefaultPageRef = useRef(defaultPage);
   const [caseToOpen, setCaseToOpen] = useState(null);
   const [openNewCaseOnLoad, setOpenNewCaseOnLoad] = useState(false);
   const [appointmentsTab, setAppointmentsTab] = useState('appointments');
@@ -90,7 +98,7 @@ function AppContent() {
   const [licenseStatus, setLicenseStatus] = useState(null);
   const [licenseError, setLicenseError] = useState('');
   const [activeCertificate, setActiveCertificate] = useState(null);
-  function navigateToPage(page, options = {}) {
+  const navigateToPage = useCallback((page, options = {}) => {
     setCaseToOpen(page === 'cases' ? options.caseId || null : null);
     setOpenNewCaseOnLoad(page === 'cases' && options.createCase === true);
     setAppointmentsTab(page === 'appointments' && options.tab ? options.tab : 'appointments');
@@ -98,7 +106,54 @@ function AppContent() {
     setGymIntent(page === 'gym-checkout' ? options.gymIntent || null : null);
     setMemberIntent(page === 'customers' ? options.memberIntent || null : null);
     setActivePage(page);
-  }
+  }, []);
+
+  const goHome = useCallback(() => {
+    navigateToPage(defaultPage);
+    try {
+      if (window.location.protocol !== 'file:' && window.history?.replaceState) {
+        if (window.location.pathname !== '/' || window.location.search || window.location.hash) {
+          window.history.replaceState(null, '', '/');
+        }
+      } else if (window.location.hash) {
+        window.location.hash = '';
+      }
+    } catch {
+      // Ignore history/location errors in restricted environments
+    }
+  }, [defaultPage, navigateToPage]);
+
+  const resolvedPage = profileKey === 'subscriptions_gym' && activePage === 'subscriptions'
+    ? 'gym-checkout'
+    : activePage;
+  const normalizedPage = resolvedPage === 'admin' && isAdminUser(currentUser)
+    ? 'settings'
+    : resolvedPage;
+  const hasCurrentPageAccess = Boolean(currentUser) && canAccessPage(currentUser, normalizedPage, profileKey);
+
+  // When business profile loads asynchronously, keep an untouched default page aligned with the sector.
+  useEffect(() => {
+    if (prevDefaultPageRef.current !== defaultPage) {
+      if (activePage === prevDefaultPageRef.current) {
+        setActivePage(defaultPage);
+      }
+      prevDefaultPageRef.current = defaultPage;
+    }
+  }, [activePage, defaultPage]);
+
+  // Sync URL/hash navigation changes so direct visits to /admin or #/settings are caught cleanly.
+  useEffect(() => {
+    function syncFromLocation() {
+      const routePage = resolveRoutePageFromLocation(window.location);
+      if (routePage) setActivePage(routePage);
+    }
+    window.addEventListener('hashchange', syncFromLocation);
+    window.addEventListener('popstate', syncFromLocation);
+    return () => {
+      window.removeEventListener('hashchange', syncFromLocation);
+      window.removeEventListener('popstate', syncFromLocation);
+    };
+  }, []);
 
   // Lets sector-specific themes (styles/sector-gym.css) key off the active business profile.
   useEffect(() => {
@@ -110,11 +165,11 @@ function AppContent() {
   // Learn page-to-page habits and warm the likely next pages so they open instantly.
   const lastPageRef = useRef(null);
   useEffect(() => {
-    if (!currentUser) return;
-    recordTransition(lastPageRef.current, activePage);
-    lastPageRef.current = activePage;
-    prefetchLikelyNext(activePage);
-  }, [activePage, currentUser]);
+    if (!currentUser || !hasCurrentPageAccess) return;
+    recordTransition(lastPageRef.current, normalizedPage);
+    lastPageRef.current = normalizedPage;
+    prefetchLikelyNext(normalizedPage);
+  }, [normalizedPage, currentUser, hasCurrentPageAccess]);
 
   // A pending gym intent only applies to the page it was meant for.
   useEffect(() => {
@@ -164,7 +219,9 @@ function AppContent() {
     if (!currentUser || profileKey === 'law_firm' || activePage !== 'pos') return;
     inventoryApi.getCentralServerConfig()
       .then((config) => {
-        if (config.baseUrl && !config.warehouseId) setActivePage('branches');
+        if (config.baseUrl && !config.warehouseId && canAccessPage(currentUser, 'branches', profileKey)) {
+          setActivePage('branches');
+        }
       })
       .catch((error) => console.error('تعذر التحقق من إعداد فرع الجهاز:', error));
   }, [activePage, currentUser, profileKey]);
@@ -223,10 +280,10 @@ function AppContent() {
   useEffect(() => { if (!currentUser) setLocked(false); }, [currentUser]);
 
   useEffect(() => {
-    if (!isBusinessProfilePageEnabled(activePage, profileKey, isModuleEnabled)) {
+    if (hasCurrentPageAccess && !isBusinessProfilePageEnabled(normalizedPage, profileKey, isModuleEnabled)) {
       setActivePage(defaultPage);
     }
-  }, [activePage, defaultPage, isModuleEnabled, profileKey]);
+  }, [hasCurrentPageAccess, normalizedPage, defaultPage, isModuleEnabled, profileKey]);
 
   if (licenseError) {
     return (
@@ -272,8 +329,12 @@ function AppContent() {
     );
   }
 
+  if (setupRequired) {
+    return <InitialSetupPage />;
+  }
+
   if (!currentUser) {
-    return setupRequired ? <InitialSetupPage /> : <LoginPage />;
+    return <LoginPage />;
   }
 
   if (currentUser.forcePasswordChange === true) {
@@ -285,88 +346,18 @@ function AppContent() {
   }
 
   function renderPage() {
-    // The gym has no separate subscriptions page: it lives inside تحصيل الاشتراكات, so old links land there.
-    const page = profileKey === 'subscriptions_gym' && activePage === 'subscriptions' ? 'gym-checkout' : activePage;
-    if (!isBusinessProfilePageEnabled(page, profileKey, isModuleEnabled)) {
+    const page = normalizedPage;
+
+    // 1. قفل صفحات الأدمن والصفحات غير المصرح بها: عرض شاشة 404 مع سهم الرجوع للصفحة الرئيسية
+    if (!hasCurrentPageAccess) {
+      return <UnauthorizedPage onGoHome={goHome} />;
+    }
+
+    // 2. فحص توافق الصفحة مع قطاع المنشأة
+    if (!['profile', 'updates'].includes(page) && !isBusinessProfilePageEnabled(page, profileKey, isModuleEnabled)) {
       if (profileKey === 'crm') return <CRMPage />;
       if (profileKey === 'law_firm') return <TodayPage onNavigate={navigateToPage} currentUser={currentUser} />;
       return <POSPage onNavigate={navigateToPage} />;
-    }
-
-    const pagePermissions = {
-      today: profileKey === 'law_firm' ? 'cases.view' : 'pos.view',
-      pos: 'pos.view',
-      kitchen: 'pos.view',
-      reservations: 'pos.view',
-      batches: 'products.view',
-      salon: 'pos.view',
-      appointments: 'appointments.view',
-      courts: 'cases.view',
-      subscriptions: 'subscriptions.view',
-      vehicles: 'enterprise.view',
-      'work-orders': 'enterprise.view',
-      'service-reminders': 'enterprise.view',
-      'workshop-reports': 'reports.view',
-      trainers: 'subscriptions.view',
-      'gym-gate': 'subscriptions.view',
-      'gym-checkout': 'subscriptions.view',
-      'gym-attendance': 'subscriptions.view',
-      commissions: 'commissions.view',
-      returns: 'pos.refund',
-      products: 'products.view',
-      branches: 'inventory.view',
-      customers: 'customers.view',
-      crm: 'customers.view',
-      suppliers: 'suppliers.view',
-      shifts: 'shifts.view',
-      reports: 'reports.view',
-      recommendations: 'reports.view',
-      users: 'team.view',
-      attendance: 'attendance.view',
-      leaves: 'leaves.view',
-      roles: 'roles.manage',
-      salaries: 'team.view',
-      settings: 'settings.view',
-      profile: null,
-      enterprise: 'enterprise.view',
-      webhooks: 'settings.manage',
-    };
-    // 1. فحص توافق الصفحة مع قطاع المنشأة (منع الوصول لصفحات محظورة أو تابعة لقطاع آخر)
-    const isSectorAllowed = page === 'profile' || isBusinessProfilePageEnabled(page, profileKey, isModuleEnabled);
-    if (!isSectorAllowed) {
-      handleSecurityBreach({
-        reason: 'unauthorized_sector_page_navigation',
-        page,
-        user: currentUser?.username,
-        role: currentUser?.role,
-        sector: profileKey,
-      });
-      return (
-        <section className="page-loading-spinner" role="alert" style={{ textAlign: 'center', padding: '40px 20px' }}>
-          <p style={{ color: '#DC2626', fontWeight: 800 }}>⚠️ تم رصد محاولة وصول لصفحة محظورة خارج نطاق قطاع المنشأة ({profileKey})!</p>
-          <p>جاري إنهاء الجلسة فوراً وحذف التوكن (JWT) وتطبيق Rollback لدواعي الأمان...</p>
-        </section>
-      );
-    }
-
-    // 2. فحص صلاحيات المستخدم على مستوى الصفحة
-    const hasPageAccess = page === 'profile'
-      || (currentUser.role === 'admin' && !currentUser.systemRoleKey)
-      || hasPermission(currentUser, pagePermissions[page]);
-    if (!hasPageAccess) {
-      // رصد محاولة عبث وتجاوز أمني: طرد المستخدم فوراً، حذف JWT، وتراجع العمليات
-      handleSecurityBreach({
-        reason: 'unauthorized_page_navigation',
-        page,
-        user: currentUser?.username,
-        role: currentUser?.role,
-      });
-      return (
-        <section className="page-loading-spinner" role="alert" style={{ textAlign: 'center', padding: '40px 20px' }}>
-          <p style={{ color: '#DC2626', fontWeight: 800 }}>⚠️ تم رصد محاولة وصول غير مصرح بها!</p>
-          <p>جاري إنهاء الجلسة فوراً وحذف التوكن (JWT) وتطبيق Rollback لدواعي الأمان...</p>
-        </section>
-      );
     }
 
     switch (page) {
@@ -374,6 +365,8 @@ function AppContent() {
         return <TodayPage onNavigate={navigateToPage} currentUser={currentUser} />;
       case 'products':
         return <ProductsPage onNavigate={setActivePage} />;
+      case 'menu':
+        return <MenuPage onNavigate={navigateToPage} />;
       case 'branches':
         return <InventoryManagementPage key={inventoryTab} initialTab={inventoryTab} />;
       case 'appointments':
@@ -384,6 +377,12 @@ function AppContent() {
         return <KitchenDisplayPage />;
       case 'reservations':
         return <ReservationsPage />;
+      case 'waste':
+        return <WastePage />;
+      case 'food-cost':
+        return <FoodCostPage />;
+      case 'delivery-inbox':
+        return <DeliveryInboxPage />;
       case 'batches':
         return <BatchesPage />;
       case 'salon':
@@ -436,6 +435,8 @@ function AppContent() {
         return <SettingsPage />;
       case 'profile':
         return <ProfilePage onOpenAccountSettings={() => setShowProfileModal(true)} />;
+      case 'updates':
+        return <UpdatesPage />;
       case 'enterprise':
         return <EnterpriseManagementPage onNavigate={setActivePage} />;
       case 'roles':
@@ -459,14 +460,13 @@ function AppContent() {
       case 'courts':
         return <CourtsPage onNavigate={navigateToPage} />;
       default:
-        return profileKey === 'law_firm'
-          ? <TodayPage onNavigate={navigateToPage} currentUser={currentUser} />
-          : <POSPage onNavigate={navigateToPage} />;
+        return <UnauthorizedPage onGoHome={goHome} />;
     }
   }
 
   return (
-    <PageErrorBoundary key={activePage} pageName={activePage}>
+    <MobileScannerProvider enabled={Boolean(currentUser)}>
+      <PageErrorBoundary key={activePage} pageName={activePage}>
       <div className="app-layout">
         {profileKey === 'law_firm' && currentUser && <LegalQuickSearch onNavigate={navigateToPage} />}
         {profileKey === 'law_firm' && currentUser && <LegalFeedbackHost onNavigate={navigateToPage} />}
@@ -486,6 +486,7 @@ function AppContent() {
           onOpenReview={() => setShowReviewModal(true)}
         />
         <main className="main-content">
+          <ClockSkewGuard />
           <LicenseBanner
             status={licenseStatus}
             onActivateSuccess={(newStatus, cert) => {
@@ -530,18 +531,12 @@ function AppContent() {
           <NotificationToast onNavigate={setActivePage} />
         )}
 
-        {currentUser?.role === 'admin' && (
-          <AdaptiveSmartDock
-            activePage={activePage}
-            onNavigate={navigateToPage}
-            currentUser={currentUser}
-            sectorKey={profileKey}
-          />
+        {hasCurrentPageAccess && (
+          <PageTutorial activePage={normalizedPage} onNavigate={setActivePage} />
         )}
-
-        <PageTutorial activePage={activePage} onNavigate={setActivePage} />
       </div>
     </PageErrorBoundary>
+    </MobileScannerProvider>
   );
 }
 

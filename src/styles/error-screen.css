@@ -175,3 +175,41 @@
   .err-spin { animation: none; }
   .err-progress > span { transition: none; }
 }
+
+.err-screen--embedded {
+  min-block-size: calc(100vh - 96px);
+  background: transparent;
+}
+
+.unauth-code {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--space-1) var(--space-4);
+  border-radius: var(--radius-pill);
+  background: var(--color-danger-soft);
+  color: var(--color-danger);
+  font-family: var(--font-numeric);
+  font-size: clamp(2.5rem, 6vw, 3.75rem);
+  font-weight: var(--weight-heavy);
+  line-height: 1;
+  letter-spacing: 0.04em;
+}
+
+.unauth-home-btn {
+  flex: 0 1 auto;
+  min-inline-size: 240px;
+}
+
+.unauth-home-btn:hover .unauth-back-arrow {
+  transform: translateX(3px);
+}
+
+.unauth-back-arrow {
+  transition: transform var(--duration-fast) var(--ease);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .unauth-home-btn:hover .unauth-back-arrow { transform: none; }
+  .unauth-back-arrow { transition: none; }
+}

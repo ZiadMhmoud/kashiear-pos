@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const os = require('node:os');
 const path = require('node:path');
 const { spawnSync } = require('node:child_process');
-const { lockToOwner, MARKER } = require('../../electron/security/dataLock');
+const { lockToOwner, lockSensitiveFiles, getWindowsLockdownStatus, MARKER } = require('../../electron/security/dataLock');
 const { SECURITY_HEADERS, isProduction } = require('../../electron/security/securityHeaders');
 const { applyCorsPolicy } = require('../../electron/security/corsPolicy');
 const { getPermissionForApi } = require('../../electron/security/permissions');
@@ -44,6 +44,23 @@ describe('data folder is locked to its owner', () => {
     expect(lockToOwner(':memory:')).toBe(false);
     expect(lockToOwner(path.join(dir, 'missing', 'deep'))).toBe(false);
   });
+
+  test('locks sensitive key and database files to owner and reports lockdown status', () => {
+    fs.writeFileSync(path.join(dir, '.db.key'), 'sealed');
+    fs.writeFileSync(path.join(dir, 'shop.db'), 'encrypted');
+    fs.mkdirSync(path.join(dir, 'backups'));
+
+    expect(lockToOwner(dir)).toBe(true);
+    expect(lockSensitiveFiles(dir)).toBe(true);
+    if (process.platform === 'win32') {
+      const acl = spawnSync('icacls', [path.join(dir, '.db.key')], { encoding: 'utf8' }).stdout;
+      expect(acl).toContain(process.env.USERNAME);
+      expect(acl).not.toMatch(/Everyone|BUILTIN\\Users|Authenticated Users/);
+    }
+    const status = getWindowsLockdownStatus(dir);
+    expect(status.dirLocked).toBe(true);
+    expect(typeof status.isAdminAccount).toBe('boolean');
+  });
 });
 
 describe('API responses carry security headers', () => {
@@ -67,16 +84,39 @@ describe('production mode', () => {
   });
 
   test('the Vite dev origin is refused in production and allowed in development', () => {
-    const origin = 'http://localhost:5173';
-    process.env.NODE_ENV = 'production';
-    expect(applyCorsPolicy({ headers: { origin }, method: 'GET' }, fakeRes())).toBe(false);
-    process.env.NODE_ENV = 'development';
-    expect(applyCorsPolicy({ headers: { origin }, method: 'GET' }, fakeRes())).toBe(true);
+    for (const origin of ['http://localhost:5173', 'https://localhost:5173']) {
+      process.env.NODE_ENV = 'production';
+      expect(applyCorsPolicy({ headers: { origin }, method: 'GET' }, fakeRes())).toBe(false);
+      process.env.NODE_ENV = 'development';
+      expect(applyCorsPolicy({ headers: { origin }, method: 'GET' }, fakeRes())).toBe(true);
+    }
   });
 
-  test('the packaged app (origin null) is always allowed', () => {
+  test('blocks null origin in all modes even without Sec-Fetch-Site', () => {
     process.env.NODE_ENV = 'production';
-    expect(applyCorsPolicy({ headers: { origin: 'null' }, method: 'GET' }, fakeRes())).toBe(true);
+    expect(applyCorsPolicy({ headers: { origin: 'null' }, method: 'GET' }, fakeRes())).toBe(false);
+    process.env.NODE_ENV = 'development';
+    expect(applyCorsPolicy({ headers: { origin: 'null' }, method: 'GET' }, fakeRes())).toBe(false);
+    expect(applyCorsPolicy({ headers: { origin: 'NULL' }, method: 'OPTIONS' }, fakeRes())).toBe(false);
+  });
+
+  test('blocks sandboxed cross-site iframe Origin: null when Sec-Fetch-Site is cross-site', () => {
+    process.env.NODE_ENV = 'production';
+    expect(applyCorsPolicy({ headers: { origin: 'null', 'sec-fetch-site': 'cross-site' }, method: 'GET' }, fakeRes())).toBe(false);
+  });
+
+  test('normalizes CORS_ALLOWED_ORIGINS and ignores wildcard "*" and "null"', () => {
+    const prev = process.env.CORS_ALLOWED_ORIGINS;
+    process.env.NODE_ENV = 'production';
+    process.env.CORS_ALLOWED_ORIGINS = '*, null, https://POS.Example.com/ ';
+    try {
+      expect(applyCorsPolicy({ headers: { origin: 'https://evil.example' }, method: 'GET' }, fakeRes())).toBe(false);
+      expect(applyCorsPolicy({ headers: { origin: 'null' }, method: 'GET' }, fakeRes())).toBe(false);
+      expect(applyCorsPolicy({ headers: { origin: 'https://pos.example.com' }, method: 'GET' }, fakeRes())).toBe(true);
+    } finally {
+      if (prev === undefined) delete process.env.CORS_ALLOWED_ORIGINS;
+      else process.env.CORS_ALLOWED_ORIGINS = prev;
+    }
   });
 });
 

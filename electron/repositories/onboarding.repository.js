@@ -477,6 +477,77 @@ function provisionSectorData({
   return runTx();
 }
 
+/**
+ * يتحقق من اكتمال تهيئة النظام في قاعدة البيانات فعلياً:
+ * 1) وجود حساب مدير نشط
+ * 2) وجود قطاع نشاط مختار
+ * 3) وجود بيانات مضافة أو إتمام معالج التجهيز
+ */
+function getDatabaseSetupStatus() {
+  const hasTable = (name) => Boolean(
+    db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?").get(name)
+  );
+
+  const hasAdmin = hasTable('users') && Boolean(
+    db.prepare("SELECT 1 FROM users WHERE (role = 'admin' OR system_role_key = 'admin') AND is_active = 1 LIMIT 1").get()
+  );
+
+  const onboardingState = hasTable('onboarding_state')
+    ? db.prepare('SELECT is_completed, current_step, selected_sector FROM onboarding_state WHERE id = 1').get()
+    : null;
+
+  const getSetting = (key) => {
+    if (!hasTable('settings')) return '';
+    const row = db.prepare('SELECT value FROM settings WHERE key = ?').get(key);
+    return String(row?.value || '').trim();
+  };
+
+  const selectedSector = String(onboardingState?.selected_sector || '').trim()
+    || getSetting('business_type')
+    || getSetting('onboarding_sector');
+
+  const hasActiveProfile = hasTable('business_profiles') && Boolean(
+    db.prepare('SELECT 1 FROM business_profiles WHERE is_active = 1 LIMIT 1').get()
+  );
+
+  const hasSector = Boolean(selectedSector) || hasActiveProfile;
+
+  const businessDataTables = [
+    'categories',
+    'products',
+    'customers',
+    'sales',
+    'packages',
+    'cases',
+    'vehicles',
+    'work_orders',
+    'salon_services',
+    'appointments',
+    'reservations',
+    'crm_deals',
+    'suppliers',
+    'purchases',
+    'expenses',
+  ];
+
+  const hasBusinessRecords = businessDataTables.some((table) => (
+    hasTable(table) && Boolean(db.prepare(`SELECT 1 FROM "${table}" LIMIT 1`).get())
+  ));
+
+  const onboardingCompleted = Boolean(onboardingState?.is_completed) || getSetting('onboarding_completed') === '1';
+  const hasData = hasBusinessRecords || (onboardingCompleted && selectedSector === 'crm');
+
+  return {
+    setupRequired: !(hasAdmin && hasSector && hasData),
+    hasAdmin,
+    hasSector,
+    hasData,
+    onboardingCompleted,
+    selectedSector: selectedSector || null,
+    storeName: getSetting('store_name'),
+  };
+}
+
 module.exports = {
   getPresets,
   getPresetByKey,
@@ -485,4 +556,5 @@ module.exports = {
   updateOnboardingState,
   activatePreset,
   provisionSectorData,
+  getDatabaseSetupStatus,
 };

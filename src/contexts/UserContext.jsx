@@ -8,11 +8,34 @@ export function UserProvider({ children }) {
   const [currentUser, setCurrentUser] = useState(null);
   const [loadingSession, setLoadingSession] = useState(true);
   const [setupRequired, setSetupRequired] = useState(false);
+  const [setupStatus, setSetupStatus] = useState(null);
 
   const currentUserRef = useRef(currentUser);
   useEffect(() => {
     currentUserRef.current = currentUser;
   }, [currentUser]);
+
+  const refreshSetupStatus = useCallback(async () => {
+    try {
+      if (authApi.getSetupStatus?.isAvailable?.()) {
+        const status = await authApi.getSetupStatus();
+        if (status && typeof status === 'object') {
+          setSetupStatus(status);
+          setSetupRequired(Boolean(status.setupRequired));
+          return status;
+        }
+      }
+      if (authApi.isSetupRequired?.isAvailable?.()) {
+        const required = Boolean(await authApi.isSetupRequired());
+        setSetupStatus(null);
+        setSetupRequired(required);
+        return { setupRequired: required };
+      }
+    } catch {
+      // keep existing setup state on transient error
+    }
+    return null;
+  }, []);
 
   useEffect(() => {
     let mounted = true;
@@ -27,11 +50,11 @@ export function UserProvider({ children }) {
             } else {
               setCurrentUser(null);
               sessionStorage.removeItem('kashiear_user');
-              if (authApi.isSetupRequired.isAvailable()) {
-                setSetupRequired(await authApi.isSetupRequired());
-              }
             }
           }
+        }
+        if (mounted) {
+          await refreshSetupStatus();
         }
       } catch (err) {
         console.error('فشل استرجاع الجلسة:', err);
@@ -47,7 +70,7 @@ export function UserProvider({ children }) {
     return () => {
       mounted = false;
     };
-  }, []);
+  }, [refreshSetupStatus]);
 
   // Derived boolean – tells the interval effect whether a session is active.
   // Extracted to a variable so ESLint can statically verify the dependency array.
@@ -85,11 +108,12 @@ export function UserProvider({ children }) {
       } catch {
         // ignore
       }
+      await refreshSetupStatus();
       return user;
     } catch (error) {
       throw new Error(normalizeErrorMessage(error));
     }
-  }, []);
+  }, [refreshSetupStatus]);
 
   const createInitialAdmin = useCallback(async (username, password, autoLogin = true, extra = {}) => {
     try {
@@ -103,6 +127,8 @@ export function UserProvider({ children }) {
         } catch {
           // ignore
         }
+      } else {
+        setSetupStatus((prev) => ({ ...(prev || {}), hasAdmin: true, setupRequired: true }));
       }
       return { user, recoveryKey: res?.recoveryKey };
     } catch (error) {
@@ -112,6 +138,14 @@ export function UserProvider({ children }) {
 
   const completeInitialSetup = useCallback((user) => {
     setSetupRequired(false);
+    setSetupStatus((prev) => ({
+      ...(prev || {}),
+      setupRequired: false,
+      hasAdmin: true,
+      hasSector: true,
+      hasData: true,
+      onboardingCompleted: true,
+    }));
     setCurrentUser(user);
     try {
       sessionStorage.setItem('kashiear_user', JSON.stringify(user));
@@ -199,6 +233,8 @@ export function UserProvider({ children }) {
     loadingSession,
     setupRequired,
     setSetupRequired,
+    setupStatus,
+    refreshSetupStatus,
   }), [
     currentUser,
     login,
@@ -211,6 +247,8 @@ export function UserProvider({ children }) {
     loadingSession,
     setupRequired,
     setSetupRequired,
+    setupStatus,
+    refreshSetupStatus,
   ]);
 
   return (

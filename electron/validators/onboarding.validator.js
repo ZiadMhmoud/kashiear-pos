@@ -4,6 +4,8 @@
  * تمنع هجمات XSS، التلاعب بالبيانات، الأسعار السالبة، وحقن الملفات
  */
 
+const { sanitizePlainText } = require('../security/inputSanitizer');
+
 const MAX_STORE_NAME_LEN = 100;
 const MAX_CATEGORY_NAME_LEN = 80;
 const MAX_PRODUCT_NAME_LEN = 120;
@@ -12,16 +14,12 @@ const MAX_ADDON_NAME_LEN = 80;
 const MAX_LOGO_BASE64_LEN = 7 * 1024 * 1024; // ~5MB raw image limit
 
 /**
- * دالة تطهير النصوص لمنع حقن كود XSS أو وسوم HTML الخبيثة
+ * دالة تطهير النصوص لمنع حقن كود XSS أو وسوم HTML الخبيثة (باستخدام sanitize-html)
  */
 function sanitizeString(str, maxLength = 255) {
   if (typeof str !== 'string') return '';
-  return str
+  return sanitizePlainText(str)
     .trim()
-    .replace(/<script\b[^<]*(?:(?!<\/script>)<[^<]*)*<\/script>/gi, '') // إزالة وسوم السكريبت
-    .replace(/<[^>]+>/g, '') // إزالة أي وسوم HTML أخرى
-    .replace(/javascript:/gi, '')
-    .replace(/data:text\/html/gi, '')
     .slice(0, maxLength);
 }
 

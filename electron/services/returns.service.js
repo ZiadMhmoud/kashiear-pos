@@ -24,12 +24,20 @@ function getReturnPolicy(sale, now = new Date()) {
 
 // نجيب فاتورة معينة برقمها عشان الكاشير يقدر يبحث عنها
 function findSale(saleId) {
-  requireAuth();
+  const session = requireAuth();
   const parsedSaleId = Number(saleId);
-  if (!parsedSaleId) throw new Error('يرجى إدخال رقم فاتورة صحيح');
+  if (!Number.isSafeInteger(parsedSaleId) || parsedSaleId <= 0) throw new Error('يرجى إدخال رقم فاتورة صحيح');
 
   const sale = salesRepo.getById(parsedSaleId);
   if (!sale) throw new Error('لم يتم العثور على فاتورة بهذا الرقم');
+  if (
+    session?.role !== 'admin'
+    && session?.branchId != null
+    && sale.branch_id != null
+    && Number(sale.branch_id) !== Number(session.branchId)
+  ) {
+    throw new Error('غير مصرح بعرض فاتورة تخص فرعاً آخر');
+  }
 
   // نضيف الكمية المرتجعة سابقًا لكل صنف، عشان الواجهة تعرف الحد الأقصى المسموح بإرجاعه
   const itemsWithReturns = sale.items.map((item) => ({
@@ -69,6 +77,22 @@ function processReturn({
 
   const sale = salesRepo.getById(parsedSaleId);
   if (!sale) throw new Error('الفاتورة غير موجودة');
+  if (session.role !== 'admin') {
+    if (
+      session.branchId != null
+      && sale.branch_id != null
+      && Number(sale.branch_id) !== Number(session.branchId)
+    ) {
+      throw new Error('لا يمكن تنفيذ مرتجع لفاتورة تخص فرعاً آخر');
+    }
+    if (
+      activeShift.warehouse_id != null
+      && sale.warehouse_id != null
+      && Number(sale.warehouse_id) !== Number(activeShift.warehouse_id)
+    ) {
+      throw new Error('لا يمكن تنفيذ مرتجع لفاتورة من مخزن آخر');
+    }
+  }
   const policy = getReturnPolicy(sale);
   if (policy.outside && session.role !== 'admin') {
     throw new Error(`مدة المرتجع (${policy.windowDays} يوم) انتهت، الفاتورة عمرها ${policy.ageDays} يوم. المرتجع بعد المدة بيتم من المدير`);

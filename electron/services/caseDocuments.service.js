@@ -1,10 +1,12 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const os = require('node:os');
 const { app, shell } = require('electron');
 const { getLegalKey } = require('../security/legalKey');
 const casesRepository = require('../repositories/cases.repository');
+const caseAccess = require('./caseAccess.service');
+const { createPrivateCopy } = require('../security/privateTempFiles');
+const { readValidatedFile, validateFileBuffer } = require('../security/uploadValidation');
 
 const OPEN_COPY_LIFETIME_MS = 2 * 60 * 1000;
 const MAX_FILE_SIZE = 25 * 1024 * 1024;
@@ -33,7 +35,8 @@ function seal(plain) {
 /** The file's real bytes. A file written before encryption existed (no magic) is returned as it is. */
 function readPlain(filePath) {
   const raw = fs.readFileSync(filePath);
-  if (raw.length < 32 || !raw.subarray(0, 4).equals(MAGIC)) return raw;
+  if (!raw.subarray(0, 4).equals(MAGIC)) return raw;
+  if (raw.length < 32) throw new Error('تعذر فك تشفير المستند: الملف تالف أو تم العبث به');
   try {
     const decipher = crypto.createDecipheriv('aes-256-gcm', getLegalKey(), raw.subarray(4, 16));
     decipher.setAuthTag(raw.subarray(16, 32));
@@ -43,27 +46,61 @@ function readPlain(filePath) {
   }
 }
 
+function readStoredPlain(filePath) {
+  const stat = fs.statSync(filePath);
+  if (!stat.isFile() || stat.size > MAX_FILE_SIZE + 32) {
+    throw new Error('يجب ألا يتجاوز حجم الملف 25 ميجابايت');
+  }
+  const plain = readPlain(filePath);
+  if (plain.length > MAX_FILE_SIZE) {
+    throw new Error('يجب ألا يتجاوز حجم الملف 25 ميجابايت');
+  }
+  return plain;
+}
+
 /** Seals, once per run, any archived file saved in plain form before encryption was added. */
 function migratePlaintextFiles() {
   if (migrated) return;
-  migrated = true;
   const root = getStorageDirectory();
-  if (!fs.existsSync(root)) return;
+  if (!fs.existsSync(root)) {
+    migrated = true;
+    return;
+  }
+  const rootStat = fs.lstatSync(root);
+  if (!rootStat.isDirectory() || rootStat.isSymbolicLink()) {
+    throw new Error('مجلد مستندات القضايا غير صالح');
+  }
   for (const dir of fs.readdirSync(root, { withFileTypes: true })) {
+    const directory = path.join(root, dir.name);
+    if (dir.isSymbolicLink()) throw new Error('مجلد مستندات القضايا يحتوي على رابط رمزي غير مسموح');
     if (!dir.isDirectory()) continue;
-    for (const name of fs.readdirSync(path.join(root, dir.name))) {
-      const file = path.join(root, dir.name, name);
-      try {
-        const raw = fs.readFileSync(file);
-        if (raw.length >= 32 && raw.subarray(0, 4).equals(MAGIC)) continue;
-        const tmp = `${file}.tmp`;
-        fs.writeFileSync(tmp, seal(raw));
-        fs.renameSync(tmp, file);
-      } catch {
-        // One unreadable file must not stop the others; it stays as it was and opens as before.
+    for (const entry of fs.readdirSync(directory, { withFileTypes: true })) {
+      const file = path.join(directory, entry.name);
+      if (entry.isSymbolicLink()) throw new Error('مجلد مستندات القضية يحتوي على رابط رمزي غير مسموح');
+      if (!entry.isFile()) continue;
+      if (fs.statSync(file).size > MAX_FILE_SIZE + 32) {
+        throw new Error('مستند مؤرشف يتجاوز حد الحجم البالغ 25 ميجابايت');
       }
+      const raw = fs.readFileSync(file);
+      if (raw.subarray(0, 4).equals(MAGIC)) continue;
+      if (raw.length > MAX_FILE_SIZE) {
+        throw new Error('مستند مؤرشف يتجاوز حد الحجم البالغ 25 ميجابايت');
+      }
+      const tmp = `${file}.${crypto.randomUUID()}.tmp`;
+      const previous = `${file}.${crypto.randomUUID()}.plain`;
+      fs.writeFileSync(tmp, seal(raw), { flag: 'wx', mode: 0o600 });
+      fs.renameSync(file, previous);
+      try {
+        fs.renameSync(tmp, file);
+      } catch (error) {
+        fs.renameSync(previous, file);
+        fs.rmSync(tmp, { force: true });
+        throw error;
+      }
+      fs.unlinkSync(previous);
     }
   }
+  migrated = true;
 }
 
 function ensureStoredPath(filePath) {
@@ -106,17 +143,40 @@ function copyIntoArchive(sourcePath, caseId) {
   const extension = path.extname(sourcePath).toLowerCase();
   if (!ALLOWED_EXTENSIONS.has(extension)) throw new Error('نوع الملف غير مدعوم للأرشفة');
 
-  migratePlaintextFiles();
-  const stat = fs.statSync(sourcePath);
-  if (!stat.isFile() || stat.size < 1 || stat.size > MAX_FILE_SIZE) {
-    throw new Error('يجب أن يكون الملف غير فارغ وألا يتجاوز 25 ميجابايت');
+  let plain;
+  if (isManagedPath(sourcePath)) {
+    const managedPath = ensureStoredPath(sourcePath);
+    plain = readStoredPlain(managedPath);
+    validateFileBuffer(plain, extension);
+  } else {
+    try {
+      plain = readValidatedFile(sourcePath, {
+        maxBytes: MAX_FILE_SIZE,
+        allowedExtensions: [...ALLOWED_EXTENSIONS],
+      });
+    } catch (error) {
+      if (error.message === 'حجم الملف يتجاوز الحد المسموح به') {
+        throw new Error('يجب ألا يتجاوز حجم الملف 25 ميجابايت');
+      }
+      throw error;
+    }
   }
 
-  const directory = path.join(getStorageDirectory(), `case-${parsedCaseId}`);
-  fs.mkdirSync(directory, { recursive: true });
+  migratePlaintextFiles();
+  const storageRoot = getStorageDirectory();
+  fs.mkdirSync(storageRoot, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') fs.chmodSync(storageRoot, 0o700);
+  if (process.env.NODE_ENV !== 'test') {
+    require('../security/dataLock').lockPathToOwner(storageRoot, true);
+  }
+  const directory = path.join(storageRoot, `case-${parsedCaseId}`);
+  fs.mkdirSync(directory, { recursive: true, mode: 0o700 });
+  if (process.platform !== 'win32') fs.chmodSync(directory, 0o700);
+  if (process.env.NODE_ENV !== 'test') {
+    require('../security/dataLock').lockPathToOwner(directory, true);
+  }
   const storedPath = path.join(directory, `${crypto.randomUUID()}${extension}`);
-  const plain = isManagedPath(sourcePath) ? readPlain(sourcePath) : fs.readFileSync(sourcePath);
-  fs.writeFileSync(storedPath, seal(plain), { flag: 'wx' });
+  fs.writeFileSync(storedPath, seal(plain), { flag: 'wx', mode: 0o600 });
   return { file_path: storedPath, file_size: plain.length };
 }
 
@@ -126,6 +186,7 @@ function getVersions(documentId) {
   }
   const document = casesRepository.getDocumentById(documentId);
   if (!document) throw new Error('المستند غير موجود');
+  caseAccess.assertCaseAccess(document.case_id);
   return casesRepository.getDocumentVersions(documentId);
 }
 
@@ -135,6 +196,7 @@ async function openDocument(documentId, version = null) {
   }
   const document = casesRepository.getDocumentById(documentId);
   if (!document) throw new Error('المستند غير موجود');
+  caseAccess.assertCaseAccess(document.case_id);
   const archivedVersion = version == null
     ? null
     : casesRepository.getDocumentVersion(documentId, Number(version));
@@ -145,14 +207,21 @@ async function openDocument(documentId, version = null) {
   if (!ALLOWED_EXTENSIONS.has(path.extname(targetPath).toLowerCase())) throw new Error('نوع الملف مش مسموح بفتحه من الأرشيف');
   migratePlaintextFiles();
   // The viewer gets a short-lived plain copy; the archive itself stays sealed.
-  const tempDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fox-case-'));
-  const tempFile = path.join(tempDir, `${crypto.randomUUID()}${path.extname(targetPath).toLowerCase()}`);
-  fs.writeFileSync(tempFile, readPlain(targetPath), { mode: 0o600 });
-  const cleanup = setTimeout(() => fs.rmSync(tempDir, { recursive: true, force: true }), OPEN_COPY_LIFETIME_MS);
-  cleanup.unref?.();
-  const openError = await shell.openPath(tempFile);
+  const copy = createPrivateCopy(
+    app,
+    readStoredPlain(targetPath),
+    path.extname(targetPath).toLowerCase(),
+    OPEN_COPY_LIFETIME_MS
+  );
+  let openError;
+  try {
+    openError = await shell.openPath(copy.filePath);
+  } catch (error) {
+    copy.cleanup();
+    throw error;
+  }
   if (openError) {
-    fs.rmSync(tempDir, { recursive: true, force: true });
+    copy.cleanup();
     throw new Error(`تعذر فتح المستند: ${openError}`);
   }
   return { opened: true };
@@ -164,6 +233,7 @@ function downloadDocument(documentId, destinationPath, version = null) {
   }
   const document = casesRepository.getDocumentById(documentId);
   if (!document) throw new Error('المستند غير موجود');
+  caseAccess.assertCaseAccess(document.case_id);
   const archivedVersion = version == null
     ? null
     : casesRepository.getDocumentVersion(documentId, Number(version));
@@ -174,11 +244,12 @@ function downloadDocument(documentId, destinationPath, version = null) {
     throw new Error('مسار حفظ التنزيل غير صالح');
   }
   migratePlaintextFiles();
-  fs.writeFileSync(destinationPath, readPlain(sourcePath));
+  fs.writeFileSync(destinationPath, readStoredPlain(sourcePath));
   return { saved: true, path: destinationPath };
 }
 
 function createDocument(data) {
+  caseAccess.assertCaseAccess(data.case_id);
   const storedFile = copyIntoArchive(data.source_path, data.case_id);
   try {
     return casesRepository.createDocument({
@@ -198,6 +269,7 @@ function updateDocument(id, data) {
   }
   const existing = casesRepository.getDocumentById(id);
   if (!existing) throw new Error('المستند غير موجود');
+  caseAccess.assertCaseAccess(existing.case_id);
   const updateData = { ...data };
   if (typeof data.title === 'string') updateData.title = data.title.trim();
   let newFile = null;
@@ -224,8 +296,10 @@ function restoreVersion(documentId, version, userId) {
     throw new Error('معرف المستند أو النسخة غير صالح');
   }
   const document = casesRepository.getDocumentById(documentId);
+  if (!document) throw new Error('المستند غير موجود');
+  caseAccess.assertCaseAccess(document.case_id);
   const archivedVersion = casesRepository.getDocumentVersion(documentId, Number(version));
-  if (!document || !archivedVersion) throw new Error('نسخة المستند غير موجودة');
+  if (!archivedVersion) throw new Error('نسخة المستند غير موجودة');
   const sourcePath = resolveDocumentPath(archivedVersion.file_path);
   if (!fs.existsSync(sourcePath)) throw new Error('ملف النسخة غير موجود على الجهاز');
   const restored = copyIntoArchive(sourcePath, document.case_id);
@@ -243,6 +317,9 @@ function deleteDocument(documentId) {
   if (!Number.isSafeInteger(Number(documentId)) || Number(documentId) < 1) {
     throw new Error('معرف المستند غير صالح');
   }
+  const document = casesRepository.getDocumentById(documentId);
+  if (!document) throw new Error('المستند غير موجود');
+  caseAccess.assertCaseAccess(document.case_id);
   const result = casesRepository.deleteDocument(documentId);
   if (!result.changes) throw new Error('المستند غير موجود');
   for (const filePath of new Set(result.files)) {

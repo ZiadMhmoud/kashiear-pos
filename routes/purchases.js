@@ -1,8 +1,14 @@
 const express = require('express');
 const router = express.Router();
 const purchasesService = require('../electron/services/purchases.service');
+const {
+  validateExpress,
+  purchaseCreateBodySchema,
+  purchasePaymentBodySchema,
+  purchaseListQuerySchema,
+} = require('../electron/validators/zod');
 
-router.get('/purchases', (req, res, next) => {
+router.get('/purchases', validateExpress({ query: purchaseListQuerySchema }), (req, res, next) => {
   try {
     res.json(purchasesService.getAllPurchases(req.query));
   } catch (err) {
@@ -10,7 +16,7 @@ router.get('/purchases', (req, res, next) => {
   }
 });
 
-router.post('/purchases', (req, res, next) => {
+router.post('/purchases', validateExpress({ body: purchaseCreateBodySchema }), (req, res, next) => {
   try {
     const result = purchasesService.createPurchase(req.body);
     res.status(201).json({ success: true, ...result });
@@ -19,9 +25,9 @@ router.post('/purchases', (req, res, next) => {
   }
 });
 
-router.post('/purchases/payment', (req, res, next) => {
+router.post('/purchases/payment', validateExpress({ body: purchasePaymentBodySchema }), (req, res, next) => {
   try {
-    const result = purchasesService.recordPayment(req.body);
+    const result = purchasesService.recordSupplierPayment(req.body);
     res.json({ success: true, ...result });
   } catch (err) {
     next(err);
