@@ -4,6 +4,7 @@ const { defineConfig } = require('vitest/config');
 const react = require('@vitejs/plugin-react');
 
 module.exports = defineConfig({
+  define: { __APP_VERSION__: JSON.stringify(require('./package.json').version) },
   plugins: [react()],
   test: {
     include: ['tests/frontend/**/*.test.{js,jsx}', 'license-server/test/**/*.test.js'],

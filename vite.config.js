@@ -33,6 +33,7 @@ module.exports = defineConfig(({ command }) => {
   }
 
   return {
+    define: { __APP_VERSION__: JSON.stringify(require('./package.json').version) },
     plugins: [react(), allowInlineScriptsInDev],
     base: './',
     ...(server ? { server } : {}),

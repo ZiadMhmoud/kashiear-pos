@@ -129,6 +129,16 @@
   white-space: nowrap;
 }
 
+.pos-version-pill {
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-muted);
+  font-size: var(--text-xs, 11px);
+  font-weight: var(--weight-bold);
+  direction: ltr;
+  white-space: nowrap;
+}
+
 .pos-sector-dot {
   inline-size: 8px;
   block-size: 8px;

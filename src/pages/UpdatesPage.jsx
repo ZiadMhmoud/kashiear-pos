@@ -18,7 +18,7 @@ function formatReleaseDate(value) {
   return new Intl.DateTimeFormat('ar-EG', { dateStyle: 'medium' }).format(date);
 }
 
-function UpdatesPage() {
+function UpdatesPage({ embedded = false }) {
   const [status, setStatus] = useState(null);
   const [releases, setReleases] = useState([]);
   const [loadingReleases, setLoadingReleases] = useState(false);
@@ -94,11 +94,13 @@ function UpdatesPage() {
   const isDownloaded = updateState === 'downloaded';
 
   return (
-    <section className="updates-page" aria-labelledby="updates-title">
+    <section className={`updates-page${embedded ? ' updates-page--embedded' : ''}`} aria-labelledby="updates-title">
       <header className="updates-page-header">
         <div>
           <span className="updates-eyebrow">FOX.CLOUD</span>
-          <h1 id="updates-title">تحديثات Fox</h1>
+          {embedded
+            ? <h2 id="updates-title" className="updates-embedded-title">تحديثات Fox</h2>
+            : <h1 id="updates-title">تحديثات Fox</h1>}
           <p>سجل الإصدارات وحالة التحديث على هذا الجهاز.</p>
         </div>
         <button

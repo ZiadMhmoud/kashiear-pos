@@ -78,6 +78,7 @@ export default function PosTopBar({
           </span>
         )}
         <LanSyncBadge />
+        <span className="pos-version-pill" title="إصدار التطبيق">v{__APP_VERSION__}</span>
       </div>
 
       <div className="pos-topbar-actions">

@@ -14,6 +14,7 @@ import CloudCustomerSyncDisclosureCard from '../components/settings/CloudCustome
 import EulaCard from '../components/settings/EulaCard.jsx';
 import LicenseCertificateCard from '../components/settings/LicenseCertificateCard.jsx';
 import ExternalBackupCard from '../components/settings/ExternalBackupCard.jsx';
+import UpdatesPage from './UpdatesPage.jsx';
 import LegalKeyCard from '../components/settings/LegalKeyCard.jsx';
 import RestoreKeyPrompt from '../components/settings/RestoreKeyPrompt.jsx';
 import '../styles/settingsGlass.css';
@@ -337,6 +338,7 @@ function SettingsPage() {
                     </div>
                   </div>
                 </div>
+                <UpdatesPage embedded />
               </>
             ))}
 

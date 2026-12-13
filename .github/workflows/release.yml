@@ -1,6 +1,6 @@
 name: Release
 
-# Pushing a matching tag tests and builds Windows, macOS, and Linux installers.
+# Pushing a matching tag tests and builds Windows and Linux installers.
 # The shared GitHub release is published after all platform update manifests are ready.
 on:
   push:
@@ -49,44 +49,10 @@ jobs:
           # Required by verify-license-time and the obfuscation step. Add it under Settings > Secrets > Actions.
           FOX_LICENSE_TIME_URL: ${{ secrets.FOX_LICENSE_TIME_URL }}
 
-  release-macos:
-    needs: release-windows
-    runs-on: macos-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: pnpm/action-setup@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24
-          cache: pnpm
-      - run: pnpm install --frozen-lockfile
-      - name: Require macOS signing credentials for automatic updates
-        shell: bash
-        env:
-          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-        run: |
-          for name in CSC_LINK CSC_KEY_PASSWORD APPLE_ID APPLE_APP_SPECIFIC_PASSWORD APPLE_TEAM_ID; do
-            if [ -z "${!name}" ]; then
-              echo "::error::macOS signing secrets (MACOS_CSC_LINK, MACOS_CSC_KEY_PASSWORD, APPLE_ID, APPLE_APP_SPECIFIC_PASSWORD, APPLE_TEAM_ID) are required."
-              exit 1
-            fi
-          done
-      - run: pnpm run release:mac
-        env:
-          GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
-          CSC_LINK: ${{ secrets.MACOS_CSC_LINK }}
-          CSC_KEY_PASSWORD: ${{ secrets.MACOS_CSC_KEY_PASSWORD }}
-          APPLE_ID: ${{ secrets.APPLE_ID }}
-          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
-          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
-          FOX_LICENSE_TIME_URL: ${{ secrets.FOX_LICENSE_TIME_URL }}
-
+  # macOS is off until Apple signing secrets exist: restore the release-macos job
+  # (see git history) and add latest-mac.yml back to the manifest loop below.
   release-linux:
-    needs: release-macos
+    needs: release-windows
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -123,7 +89,7 @@ jobs:
             exit 1
           fi
           gh api "repos/ZiadMhmoud/fox-releases/releases/$release_id" > release.json
-          for asset_name in latest.yml latest-mac.yml latest-linux.yml; do
+          for asset_name in latest.yml latest-linux.yml; do
             asset_id=$(jq -r --arg name "$asset_name" '.assets[] | select(.name==$name) | .id' release.json | head -n1)
             if [ -z "$asset_id" ]; then
               echo "::error::Missing updater manifest $asset_name."

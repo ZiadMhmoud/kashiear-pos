@@ -5,6 +5,17 @@
   color: var(--text-primary, #241b16);
 }
 
+/* Inside Settings > Backup: the card column already provides width and padding. */
+.updates-page--embedded {
+  width: 100%;
+  padding: 0;
+}
+
+.updates-page--embedded .updates-embedded-title {
+  margin-bottom: 6px;
+  font-size: 20px;
+}
+
 .updates-page-header,
 .updates-history-heading,
 .updates-release-heading,
