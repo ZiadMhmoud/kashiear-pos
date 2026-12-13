@@ -2,7 +2,8 @@ const { InsightEngine } = require('../../electron/services/intelligence/insights
 const { OwnerDigest } = require('../../electron/services/intelligence/insights/OwnerDigest');
 const { dayKey, addDays } = require('../../electron/services/intelligence/insights/demandModel');
 
-const NOW = new Date(2026, 10, 25, 12); // Wednesday noon, fixed
+// Wednesday noon in Cairo, as a fixed instant so the result does not depend on the machine's timezone.
+const NOW = new Date('2026-11-25T10:00:00Z');
 const sqlUtc = (d) => d.toISOString().slice(0, 19).replace('T', ' ');
 const ago = (hours) => sqlUtc(new Date(NOW.getTime() - hours * 3600000));
 const dbOf = (routes) => ({ prepare: (sql) => ({ all: () => (routes.find(([t]) => sql.includes(t)) || [null, []])[1] }) });

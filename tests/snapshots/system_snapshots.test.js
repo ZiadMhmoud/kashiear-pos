@@ -105,7 +105,17 @@ describe('System Snapshot Tests (اختبارات اللقطات والقوال�
         paymentMethod: 'cash',
       };
 
-      const html = printService.buildReceiptHtml(mockSale);
+      // The snapshot holds Cairo time; format in Cairo whatever the machine timezone is (CI runs in UTC).
+      const originalToLocaleString = Date.prototype.toLocaleString;
+      const spy = jest.spyOn(Date.prototype, 'toLocaleString').mockImplementation(function toCairo(locale, options) {
+        return originalToLocaleString.call(this, locale, { ...options, timeZone: 'Africa/Cairo' });
+      });
+      let html;
+      try {
+        html = printService.buildReceiptHtml(mockSale);
+      } finally {
+        spy.mockRestore();
+      }
       expect(html).toMatchSnapshot();
     });
   });
