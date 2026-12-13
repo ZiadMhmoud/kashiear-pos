@@ -81,6 +81,35 @@ async function cleanChecked(data) {
   return hook;
 }
 
+// Signing secrets are sealed with AES-256-GCM under WEBHOOK_SECRET_KEY (any long random string; keep it out of the database).
+// shortcut: without the key the secret is stored as before (plain) with a warning; set the key and rows are sealed on their next delivery.
+function sealKey() {
+  const raw = process.env.WEBHOOK_SECRET_KEY;
+  return raw && raw.trim().length >= 16 ? crypto.createHash('sha256').update(raw.trim()).digest() : null;
+}
+
+function sealSecret(plain) {
+  const key = sealKey();
+  if (!key) {
+    console.warn('⚠️ [webhooks]: WEBHOOK_SECRET_KEY is not set (16+ chars); webhook secrets are stored unencrypted.');
+    return plain;
+  }
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
+  const data = Buffer.concat([cipher.update(plain, 'utf8'), cipher.final()]);
+  return `enc:gcm:${iv.toString('hex')}:${cipher.getAuthTag().toString('hex')}:${data.toString('hex')}`;
+}
+
+function openSecret(stored) {
+  if (!String(stored).startsWith('enc:gcm:')) return stored; // legacy plain row
+  const key = sealKey();
+  if (!key) throw new Error('WEBHOOK_SECRET_KEY مطلوب لفك تشفير سر الويب هوك');
+  const [iv, tag, data] = stored.slice(8).split(':');
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, Buffer.from(iv, 'hex'));
+  decipher.setAuthTag(Buffer.from(tag, 'hex'));
+  return Buffer.concat([decipher.update(Buffer.from(data, 'hex')), decipher.final()]).toString('utf8');
+}
+
 function sign(secret, body) {
   return `sha256=${crypto.createHmac('sha256', secret).update(body).digest('hex')}`;
 }
@@ -97,7 +126,7 @@ async function create(queryWrite, data) {
     `INSERT INTO central_webhooks (name, url, secret, events, is_active)
      VALUES ($1, $2, $3, $4::jsonb, $5)
      RETURNING *`,
-    [cleaned.name, cleaned.url, secret, JSON.stringify(cleaned.events), cleaned.is_active]
+    [cleaned.name, cleaned.url, sealSecret(secret), JSON.stringify(cleaned.events), cleaned.is_active]
   );
   // Return secret once upon creation, matching sync-devices pattern.
   return { ...formatPublic(res.rows[0]), secret };
@@ -164,6 +193,17 @@ async function deliverSignedWebhook({ queryRead, queryWrite, hookId, event, body
     return { ok: false, skipped: true, retry: false };
   }
 
+  let secret;
+  try {
+    secret = openSecret(hook.secret);
+  } catch (error) {
+    await recordDelivery(queryWrite, hook.id, null, 'تعذر فك تشفير سر الويب هوك');
+    return { ok: false, status: null, error: 'تعذر فك تشفير سر الويب هوك', retry: false };
+  }
+  if (!hook.secret.startsWith('enc:gcm:') && sealKey()) {
+    await queryWrite('UPDATE central_webhooks SET secret = $1 WHERE id = $2', [sealSecret(secret), hook.id]);
+  }
+
   try {
     await assertPublicHttpsUrl(hook.url);
   } catch (error) {
@@ -178,7 +218,7 @@ async function deliverSignedWebhook({ queryRead, queryWrite, hookId, event, body
       headers: {
         'Content-Type': 'application/json',
         'X-Fox-Event': event,
-        'X-Fox-Signature': sign(hook.secret, body),
+        'X-Fox-Signature': sign(secret, body),
       },
       body,
       timeoutMs: DELIVERY_TIMEOUT_MS,
@@ -213,7 +253,7 @@ async function dispatchEvent({ queryRead, queryWrite, enqueueWebhook, event, pay
   );
   if (!res.rows.length) return { matched: 0, queued: 0 };
 
-  const body = JSON.stringify({ event, created_at: new Date().toISOString(), data: payload });
+  const body = JSON.stringify({ id: crypto.randomUUID(), event, created_at: new Date().toISOString(), data: payload });
   let queued = 0;
   for (const row of res.rows) {
     if (enqueueWebhook) {
@@ -234,6 +274,7 @@ async function testWebhook({ queryRead, queryWrite, id }) {
     throw err;
   }
   const body = JSON.stringify({
+    id: crypto.randomUUID(),
     event: 'ping',
     created_at: new Date().toISOString(),
     data: { message: 'Fox Cloud Central webhook test' },

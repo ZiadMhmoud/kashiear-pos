@@ -127,3 +127,18 @@ describe('centralWebhooks.service', () => {
     expect(enqueueWebhook).toHaveBeenNthCalledWith(2, expect.objectContaining({ hookId: 3, event: 'sync.pushed' }));
   });
 });
+
+describe('central webhook secret sealing', () => {
+  const svc = require('../../electron/services/centralWebhooks.service');
+  afterEach(() => { delete process.env.WEBHOOK_SECRET_KEY; });
+
+  test('with a key the stored secret is sealed and the returned one is plain', async () => {
+    process.env.WEBHOOK_SECRET_KEY = 'k'.repeat(32);
+    const queryWrite = jest.fn().mockResolvedValue({ rows: [{ id: 1, name: 'n', url: 'https://8.8.8.8/h', events: ['sale.created'], is_active: true }] });
+    const created = await svc.create(queryWrite, { name: 'n', url: 'https://8.8.8.8/h', events: ['sale.created'] });
+    const stored = queryWrite.mock.calls[0][1][2];
+    expect(stored).toMatch(/^enc:gcm:/);
+    expect(stored).not.toContain(created.secret);
+    expect(created.secret).toMatch(/^whsec_/);
+  });
+});

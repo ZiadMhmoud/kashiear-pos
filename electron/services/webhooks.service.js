@@ -12,6 +12,7 @@ function clean(data) {
   const name = String(data?.name || '').trim();
   const url = String(data?.url || '').trim();
   if (!name) throw new Error('اسم الويب هوك مطلوب');
+  if (name.length > 100) throw new Error('اسم الويب هوك طويل جدًا (100 حرف كحد أقصى)');
   let parsed;
   try {
     parsed = new URL(url);
@@ -19,7 +20,7 @@ function clean(data) {
     throw new Error('رابط الويب هوك غير صالح');
   }
   if (parsed.protocol !== 'https:') throw new Error('الرابط لازم يبدأ بـ https');
-  const events = Array.isArray(data?.events) ? data.events.filter((e) => WEBHOOK_EVENTS.includes(e)) : [];
+  const events = Array.isArray(data?.events) ? [...new Set(data.events.filter((e) => WEBHOOK_EVENTS.includes(e)))] : [];
   if (!events.length) throw new Error('اختر حدثًا واحدًا على الأقل');
   return { name, url, events, is_active: data?.is_active !== false };
 }
@@ -78,19 +79,33 @@ async function send(hook, event, body) {
   }
 }
 
-const deliver = (hook, event, payload) =>
-  send(hook, event, JSON.stringify({ event, created_at: new Date().toISOString(), data: payload }));
+// `id` stays the same on every retry of this body, so the receiver can drop duplicates.
+const buildBody = (event, payload) =>
+  JSON.stringify({ id: crypto.randomUUID(), event, created_at: new Date().toISOString(), data: payload });
+
+const deliver = (hook, event, payload) => send(hook, event, buildBody(event, payload));
 
 // A dead endpoint or a dropped connection never blocks or fails the sale: the delivery waits in webhook_outbox.
 async function deliverWithRetry(hook, event, payload) {
-  const body = JSON.stringify({ event, created_at: new Date().toISOString(), data: payload });
+  const body = buildBody(event, payload);
   const result = await send(hook, event, body);
   if (!result.ok && result.retry) repo.queueRetry(hook.id, event, body, 1, RETRY_WAIT_MINUTES[0]);
   return result;
 }
 
 // Called every minute: sends the queued deliveries that are due, with the same body they first had.
+let retrying = false; // a slow run must not overlap the next minute's run, or the same row is sent twice
 async function retryPending() {
+  if (retrying) return;
+  retrying = true;
+  try {
+    await runRetries();
+  } finally {
+    retrying = false;
+  }
+}
+
+async function runRetries() {
   for (const row of repo.dueRetries()) {
     const hook = repo.getWebhook(row.webhook_id);
     if (!hook || !hook.is_active) { repo.deleteRetry(row.id); continue; }

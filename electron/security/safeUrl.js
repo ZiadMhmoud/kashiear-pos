@@ -6,10 +6,11 @@ const net = require('node:net');
 const blocked = new net.BlockList();
 [
   ['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
-  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['224.0.0.0', 4], ['240.0.0.0', 4],
+  ['172.16.0.0', 12], ['192.0.0.0', 24], ['192.0.2.0', 24], ['192.168.0.0', 16], ['198.18.0.0', 15], ['198.51.100.0', 24],
+  ['203.0.113.0', 24], ['224.0.0.0', 4], ['240.0.0.0', 4],
 ].forEach(([addr, prefix]) => blocked.addSubnet(addr, prefix, 'ipv4'));
 [
-  ['::', 128], ['::1', 128], ['fc00::', 7], ['fe80::', 10], ['ff00::', 8], ['64:ff9b::', 96], ['2002::', 16],
+  ['::', 96], ['fc00::', 7], ['fe80::', 10], ['fec0::', 10], ['ff00::', 8], ['64:ff9b::', 96], ['2001::', 32], ['2002::', 16],
 ].forEach(([addr, prefix]) => blocked.addSubnet(addr, prefix, 'ipv6'));
 
 const isBlockedAddress = (address) => blocked.check(address, net.isIPv6(address) ? 'ipv6' : 'ipv4');
@@ -56,6 +57,8 @@ async function assertPublicHttpsUrl(rawUrl) {
     throw new Error('رابط غير صالح');
   }
   if (parsed.protocol !== 'https:') throw new Error('الرابط لازم يبدأ بـ https');
+  // user:pass@ would be sent as Basic auth and sit in clear text in the DB and on screen.
+  if (parsed.username || parsed.password) throw new Error('ممنوع وضع اسم مستخدم أو كلمة سر داخل الرابط');
   const host = parsed.hostname.replace(/^\[|\]$/g, '');
   const addresses = net.isIP(host) ? [{ address: host }] : await dns.promises.lookup(host, { all: true });
   if (!addresses.length || addresses.some(({ address }) => isBlockedAddress(address))) {
