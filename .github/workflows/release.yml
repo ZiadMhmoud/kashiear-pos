@@ -117,22 +117,22 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           PERCENT: '100'
         run: |
-          release_id=$(gh api "repos/ZIADMMX/fox-releases/releases" --paginate --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .id" | head -n1)
+          release_id=$(gh api "repos/ZiadMhmoud/fox-releases/releases" --paginate --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .id" | head -n1)
           if [ -z "$release_id" ]; then
             echo "::error::No draft GitHub release found for $GITHUB_REF_NAME."
             exit 1
           fi
-          gh api "repos/ZIADMMX/fox-releases/releases/$release_id" > release.json
+          gh api "repos/ZiadMhmoud/fox-releases/releases/$release_id" > release.json
           for asset_name in latest.yml latest-mac.yml latest-linux.yml; do
             asset_id=$(jq -r --arg name "$asset_name" '.assets[] | select(.name==$name) | .id' release.json | head -n1)
             if [ -z "$asset_id" ]; then
               echo "::error::Missing updater manifest $asset_name."
               exit 1
             fi
-            gh api -H "Accept: application/octet-stream" "repos/ZIADMMX/fox-releases/releases/assets/$asset_id" > "$asset_name"
+            gh api -H "Accept: application/octet-stream" "repos/ZiadMhmoud/fox-releases/releases/assets/$asset_id" > "$asset_name"
             node scripts/set-rollout.js "$asset_name" "$PERCENT"
-            gh api --method DELETE "repos/ZIADMMX/fox-releases/releases/assets/$asset_id"
-            gh api --method POST "https://uploads.github.com/repos/ZIADMMX/fox-releases/releases/$release_id/assets?name=$asset_name" \
+            gh api --method DELETE "repos/ZiadMhmoud/fox-releases/releases/assets/$asset_id"
+            gh api --method POST "https://uploads.github.com/repos/ZiadMhmoud/fox-releases/releases/$release_id/assets?name=$asset_name" \
               -H "Content-Type: application/x-yaml" --input "$asset_name"
           done
-          gh api --method PATCH "repos/ZIADMMX/fox-releases/releases/$release_id" -F draft=false
+          gh api --method PATCH "repos/ZiadMhmoud/fox-releases/releases/$release_id" -F draft=false

@@ -145,6 +145,8 @@ function normalizeSectorKey(rawKey) {
 }
 
 function isBusinessProfilePageEnabled(pageKey, profileKey, isModuleEnabled) {
+  // صفحة التحديثات عامة لكل القطاعات (زي canAccessPage)
+  if (pageKey === 'updates') return true;
   const normalizedProfile = normalizeSectorKey(profileKey);
   const policy = SECTOR_PAGE_POLICIES[normalizedProfile] || SECTOR_PAGE_POLICIES.custom;
 

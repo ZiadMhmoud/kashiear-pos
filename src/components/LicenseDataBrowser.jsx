@@ -1,47 +1,33 @@
 import { useMemo, useState } from 'react';
 import { normalizeErrorMessage } from '../utils/normalizeError';
 import * as licenseApi from '../api/license.js';
+import Icon from './LockIcon.jsx';
+import { GROUP_ORDER, TECHNICAL_TABLE, getColumnLabel, getTableInfo, translateValue } from './licenseDataCatalog.js';
 
-const TABLE_LABELS = {
-  sales: 'المبيعات والفواتير',
-  sale_items: 'بنود المبيعات',
-  returns: 'المرتجعات',
-  return_items: 'بنود المرتجعات',
-  products: 'المنتجات والأصناف',
-  product_variants: 'متغيرات المنتجات',
-  categories: 'التصنيفات',
-  customers: 'العملاء',
-  suppliers: 'الموردين',
-  purchases: 'فواتير المشتريات',
-  purchase_items: 'بنود المشتريات',
-  expenses: 'المصروفات',
-  users: 'المستخدمين والموظفين',
-  shifts: 'الورديات',
-  subscriptions: 'الاشتراكات',
-  packages: 'الباقات والخطط',
-  appointments: 'المواعيد والحجوزات',
-  reservations: 'الحجوزات',
-  work_orders: 'أوامر الشغل',
-  vehicles: 'المركبات',
-  cases: 'القضايا',
-  courts: 'المحاكم والجلسات',
-  warehouses: 'المخازن',
-  inventory_movements: 'حركات المخزون',
-  loyalty_transactions: 'نقاط الولاء',
-  employees: 'الموظفين',
-  attendance: 'الحضور والانصراف',
-  payroll_runs: 'الرواتب',
-  audit_logs: 'سجل العمليات',
-};
+const BADGE_COLUMNS = new Set(['action_type', 'status']);
+const TIMESTAMP = /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(:\d{2})?/;
 
 function getTableLabel(name) {
-  return TABLE_LABELS[name] || name;
+  return getTableInfo(name).label;
 }
 
-function formatCellValue(value) {
+function formatTimestamp(value) {
+  // بنعرض الوقت زي ما هو متخزن (من غير تحويل منطقة زمنية).
+  const d = new Date(String(value).replace(' ', 'T'));
+  if (Number.isNaN(d.getTime())) return String(value);
+  const day = d.toLocaleDateString('ar-EG', { day: 'numeric', month: 'long' });
+  const time = d.toLocaleTimeString('ar-EG', { hour: 'numeric', minute: '2-digit', second: '2-digit' });
+  return `${day} · ${time}`;
+}
+
+function formatCellValue(col, value) {
   if (value === null || value === undefined || value === '') return '—';
   if (typeof value === 'boolean') return value ? 'نعم' : 'لا';
+  value = translateValue(col, value);
+  if (col === 'user_id') return `مستخدم رقم ${value}`;
+  if (col === 'metadata_json' && (value === '{}' || value === 'null')) return 'لا يوجد';
   if (typeof value === 'object') return JSON.stringify(value);
+  if (typeof value === 'string' && TIMESTAMP.test(value)) return formatTimestamp(value);
   return String(value);
 }
 
@@ -51,9 +37,6 @@ function LicenseDataBrowser({ initialData, onClose }) {
   const [activeTable, setActiveTable] = useState(initialData.activeTable || '');
   const [preview, setPreview] = useState(initialData.preview || null);
   const [tableFilter, setTableFilter] = useState('');
-  const [showEmptyTables, setShowEmptyTables] = useState(
-    !(initialData.tables || []).some((t) => t.rowCount > 0)
-  );
   const [rowSearch, setRowSearch] = useState('');
   const [appliedSearch, setAppliedSearch] = useState('');
   const [loading, setLoading] = useState(false);
@@ -61,24 +44,33 @@ function LicenseDataBrowser({ initialData, onClose }) {
   const [statusMessage, setStatusMessage] = useState('');
   const [errorMessage, setErrorMessage] = useState('');
 
-  const nonEmptyCount = useMemo(
-    () => tables.filter((t) => t.rowCount > 0).length,
+  // العميل يشوف بس الأقسام اللي عليها بيانات فعلاً (حلاق مايشوفش جداول محامي أو سوبر ماركت فاضية).
+  const usedTables = useMemo(
+    () => tables.filter((t) => t.rowCount > 0 && !TECHNICAL_TABLE.test(t.name)),
     [tables]
   );
   const totalRecords = useMemo(
-    () => tables.reduce((sum, t) => sum + (Number(t.rowCount) || 0), 0),
-    [tables]
+    () => usedTables.reduce((sum, t) => sum + (Number(t.rowCount) || 0), 0),
+    [usedTables]
+  );
+  const biggest = useMemo(
+    () => usedTables.reduce((best, t) => (!best || t.rowCount > best.rowCount ? t : best), null),
+    [usedTables]
   );
 
-  const visibleTables = useMemo(() => {
+  const groupedTables = useMemo(() => {
     const query = tableFilter.trim().toLowerCase();
-    return tables.filter((t) => {
-      if (!showEmptyTables && t.rowCount === 0) return false;
-      if (!query) return true;
-      const ar = getTableLabel(t.name).toLowerCase();
-      return t.name.toLowerCase().includes(query) || ar.includes(query);
-    });
-  }, [tables, showEmptyTables, tableFilter]);
+    const buckets = new Map();
+    for (const t of usedTables) {
+      if (query && !t.name.toLowerCase().includes(query) && !getTableLabel(t.name).toLowerCase().includes(query)) continue;
+      const group = getTableInfo(t.name)?.group || 'أخرى';
+      if (!buckets.has(group)) buckets.set(group, []);
+      buckets.get(group).push(t);
+    }
+    return GROUP_ORDER
+      .filter((label) => buckets.has(label))
+      .map((label) => [label, buckets.get(label)]);
+  }, [usedTables, tableFilter]);
 
   async function loadTable(tableName, { search = '', page = 1 } = {}) {
     setErrorMessage('');
@@ -158,86 +150,103 @@ function LicenseDataBrowser({ initialData, onClose }) {
     onClose();
   }
 
+  const pageOffset = preview ? ((preview.page || 1) - 1) * (preview.pageSize || 50) : 0;
+
   return (
-    <div className="license-data-browser-backdrop" role="dialog" aria-modal="true" aria-labelledby="data-browser-title">
-      <div className="license-data-browser-card">
-        <header className="license-data-browser-header">
+    <div className="ldb-backdrop" role="dialog" aria-modal="true" aria-labelledby="data-browser-title">
+      <div className="ldb-card">
+        <header className="ldb-header">
           <div>
-            <h2 id="data-browser-title">📊 استعراض وتصدير بيانات المتجر</h2>
-            <p>
-              بياناتك محفوظة على جهازك بالكامل. يمكنك تصفحها وتصدير أي جدول أو تصدير قاعدة البيانات كاملة في أي وقت.
-            </p>
-            <div className="license-data-stats">
-              <span>الجداول النشطة: <strong>{nonEmptyCount}</strong></span>
-              <span>إجمالي السجلات: <strong>{totalRecords.toLocaleString('ar-EG')}</strong></span>
-            </div>
+            <h2 id="data-browser-title">بيانات متجرك</h2>
+            <p>كل بياناتك محفوظة على جهازك. اختار أي قسم من القائمة عشان تشوف تفاصيله، أو صدّر نسخة كاملة في أي وقت.</p>
           </div>
-          <div className="license-data-header-actions">
+          <div className="ldb-header-actions">
             <button
               type="button"
-              className="license-btn-submit"
+              className="ldb-btn-peach"
               onClick={handleExportEverything}
               disabled={exporting || totalRecords === 0}
             >
-              {exporting ? '⏳ جاري التصدير...' : '📦 تصدير كل البيانات (Excel)'}
+              <Icon name="download" />
+              {exporting ? 'جاري التصدير...' : 'تصدير كل البيانات (Excel)'}
             </button>
-            <button
-              type="button"
-              className="license-btn-cancel"
-              onClick={handleClose}
-            >
+            <button type="button" className="ldb-btn-ghost" onClick={handleClose}>
               العودة لشاشة التفعيل
             </button>
           </div>
         </header>
 
-        <div className="license-data-browser-body">
-          <aside className="license-data-sidebar" aria-label="قائمة الجداول">
+        <div className="ldb-stats">
+          <div className="ldb-stat ldb-stat-hero">
+            <span>إجمالي السجلات</span>
+            <strong>{totalRecords.toLocaleString('ar-EG')}</strong>
+            <small>كل العمليات المحفوظة في البرنامج</small>
+          </div>
+          <div className="ldb-stat">
+            <span>أقسام فيها بيانات</span>
+            <strong>{usedTables.length.toLocaleString('ar-EG')}</strong>
+            <small>جدول مستخدم فعلاً</small>
+          </div>
+          <div className="ldb-stat">
+            <span>أكبر قسم</span>
+            <strong className="ldb-stat-text">{biggest ? getTableLabel(biggest.name) : '—'}</strong>
+            <small>{biggest ? `${biggest.rowCount.toLocaleString('ar-EG')} سجل` : 'لا توجد بيانات'}</small>
+          </div>
+          <div className="ldb-stat">
+            <span>حالة البيانات</span>
+            <strong className="ldb-stat-text ldb-ok">محفوظة وآمنة</strong>
+            <small>على هذا الجهاز فقط</small>
+          </div>
+        </div>
+
+        <div className="ldb-body">
+          <aside className="ldb-sidebar" aria-label="قائمة الجداول">
+            <label className="ldb-side-label" htmlFor="ldb-table-filter">ابحث عن قسم</label>
             <input
+              id="ldb-table-filter"
               type="search"
               className="form-input"
-              placeholder="تصفية الجداول..."
+              placeholder="مثلًا: المنتجات، الحضور..."
               aria-label="تصفية الجداول"
               value={tableFilter}
               onChange={(e) => setTableFilter(e.target.value)}
             />
-            <label className="license-data-empty-toggle">
-              <input
-                type="checkbox"
-                checked={showEmptyTables}
-                onChange={(e) => setShowEmptyTables(e.target.checked)}
-              />
-              <span>إظهار الجداول الفارغة</span>
-            </label>
 
-            <div className="license-data-table-list">
-              {visibleTables.length === 0 ? (
-                <div className="license-data-empty-note">لا توجد جداول مطابقة</div>
-              ) : (
-                visibleTables.map((t) => (
-                  <button
-                    key={t.name}
-                    type="button"
-                    className={`license-data-table-item ${activeTable === t.name ? 'active' : ''}`}
-                    onClick={() => handleSelectTable(t.name)}
-                  >
-                    <div className="license-data-table-names">
-                      <strong>{getTableLabel(t.name)}</strong>
-                      <small>{t.name}</small>
-                    </div>
-                    <span className="license-data-count-badge">{t.rowCount}</span>
-                  </button>
-                ))
-              )}
-            </div>
+            {groupedTables.length === 0 ? (
+              <div className="ldb-empty">
+                {usedTables.length === 0 ? 'لا توجد بيانات مسجلة على هذا الجهاز' : 'لا توجد أقسام مطابقة'}
+              </div>
+            ) : (
+              groupedTables.map(([label, items]) => (
+                <div key={label} className="ldb-group">
+                  <div className="ldb-group-title">{label}</div>
+                  {items.map((t) => (
+                    <button
+                      key={t.name}
+                      type="button"
+                      className={`ldb-item ${activeTable === t.name ? 'active' : ''}`}
+                      title={t.name}
+                      onClick={() => handleSelectTable(t.name)}
+                    >
+                      <span className="ldb-item-names">
+                        <strong>{getTableLabel(t.name)}</strong>
+                        <small>{getTableInfo(t.name).fallback ? 'بيانات مسجلة في البرنامج' : getTableInfo(t.name).hint}</small>
+                      </span>
+                      <span className="ldb-badge">{t.rowCount}</span>
+                    </button>
+                  ))}
+                </div>
+              ))
+            )}
           </aside>
 
-          <section className="license-data-main" aria-label="محتوى الجدول">
+          <section className="ldb-main" aria-label="محتوى الجدول">
             {activeTable ? (
               <>
-                <div className="license-data-toolbar">
-                  <div>
+                <div className="ldb-toolbar">
+                  <div className="ldb-toolbar-title">
                     <h3>{getTableLabel(activeTable)}</h3>
+                    {getTableInfo(activeTable)?.hint && <p className="ldb-hint">{getTableInfo(activeTable).hint}</p>}
                     <small>
                       {preview
                         ? `إجمالي السجلات: ${preview.totalRows} · المطابق: ${preview.filteredRows}`
@@ -245,7 +254,7 @@ function LicenseDataBrowser({ initialData, onClose }) {
                     </small>
                   </div>
 
-                  <form onSubmit={handleSearchSubmit} className="license-data-search-form">
+                  <form onSubmit={handleSearchSubmit} className="ldb-search">
                     <input
                       type="search"
                       className="form-input"
@@ -254,13 +263,13 @@ function LicenseDataBrowser({ initialData, onClose }) {
                       value={rowSearch}
                       onChange={(e) => setRowSearch(e.target.value)}
                     />
-                    <button type="submit" className="hwid-copy-action" disabled={loading}>
+                    <button type="submit" className="ldb-btn-soft" disabled={loading}>
                       بحث
                     </button>
                     {appliedSearch && (
                       <button
                         type="button"
-                        className="hwid-copy-action"
+                        className="ldb-btn-soft"
                         onClick={() => {
                           setRowSearch('');
                           loadTable(activeTable, { search: '', page: 1 });
@@ -273,17 +282,16 @@ function LicenseDataBrowser({ initialData, onClose }) {
 
                   <button
                     type="button"
-                    className="license-banner-activate-btn"
+                    className="ldb-btn-dark"
                     onClick={handleExportSingleTable}
                     disabled={exporting || !preview || preview.totalRows === 0}
                   >
-                    📥 تصدير هذا الجدول
+                    <Icon name="download" />
+                    تصدير هذا الجدول
                   </button>
                 </div>
 
-                {statusMessage && (
-                  <div className="license-data-success" role="status">{statusMessage}</div>
-                )}
+                {statusMessage && <div className="ldb-success" role="status">{statusMessage}</div>}
                 {errorMessage && (
                   <div className="license-modal-error" role="alert">
                     <span>⚠️</span>
@@ -291,25 +299,33 @@ function LicenseDataBrowser({ initialData, onClose }) {
                   </div>
                 )}
 
-                <div className="license-data-grid-wrap">
+                <div className="ldb-grid-wrap">
                   {loading ? (
-                    <div className="license-data-empty-note">⏳ جاري تحميل البيانات...</div>
+                    <div className="ldb-empty">⏳ جاري تحميل البيانات...</div>
                   ) : !preview || preview.rows.length === 0 ? (
-                    <div className="license-data-empty-note">لا توجد سجلات لعرضها في هذا الجدول.</div>
+                    <div className="ldb-empty">لا توجد سجلات لعرضها في هذا الجدول.</div>
                   ) : (
-                    <table className="license-data-grid">
+                    <table className="ldb-grid">
                       <thead>
                         <tr>
+                          <th scope="col">#</th>
                           {preview.columns.map((col) => (
-                            <th key={col}>{col}</th>
+                            <th key={col} scope="col" title={col}>{getColumnLabel(col)}</th>
                           ))}
                         </tr>
                       </thead>
                       <tbody>
                         {preview.rows.map((row, idx) => (
                           <tr key={row.id != null ? `${activeTable}-${row.id}-${idx}` : `${activeTable}-${idx}`}>
+                            <td className="ldb-idx">{pageOffset + idx + 1}</td>
                             {preview.columns.map((col) => (
-                              <td key={col}>{formatCellValue(row[col])}</td>
+                              <td key={col}>
+                                {BADGE_COLUMNS.has(col) && row[col] ? (
+                                  <span className="ldb-pill">{translateValue(col, String(row[col]))}</span>
+                                ) : (
+                                  formatCellValue(col, row[col])
+                                )}
+                              </td>
                             ))}
                           </tr>
                         ))}
@@ -319,31 +335,33 @@ function LicenseDataBrowser({ initialData, onClose }) {
                 </div>
 
                 {preview && preview.totalPages > 1 && (
-                  <div className="license-data-pagination">
-                    <button
-                      type="button"
-                      className="hwid-copy-action"
-                      disabled={loading || preview.page <= 1}
-                      onClick={() => loadTable(activeTable, { search: appliedSearch, page: preview.page - 1 })}
-                    >
-                      السابق
-                    </button>
+                  <div className="ldb-pagination">
+                    <div className="ldb-pagination-nav">
+                      <button
+                        type="button"
+                        className="ldb-btn-soft"
+                        disabled={loading || preview.page <= 1}
+                        onClick={() => loadTable(activeTable, { search: appliedSearch, page: preview.page - 1 })}
+                      >
+                        السابق
+                      </button>
+                      <button
+                        type="button"
+                        className="ldb-btn-soft"
+                        disabled={loading || preview.page >= preview.totalPages}
+                        onClick={() => loadTable(activeTable, { search: appliedSearch, page: preview.page + 1 })}
+                      >
+                        التالي
+                      </button>
+                    </div>
                     <span>
                       صفحة {preview.page} من {preview.totalPages}
                     </span>
-                    <button
-                      type="button"
-                      className="hwid-copy-action"
-                      disabled={loading || preview.page >= preview.totalPages}
-                      onClick={() => loadTable(activeTable, { search: appliedSearch, page: preview.page + 1 })}
-                    >
-                      التالي
-                    </button>
                   </div>
                 )}
               </>
             ) : (
-              <div className="license-data-empty-note">لا توجد جداول بيانات متاحة للعرض.</div>
+              <div className="ldb-empty">لا توجد جداول بيانات متاحة للعرض.</div>
             )}
           </section>
         </div>

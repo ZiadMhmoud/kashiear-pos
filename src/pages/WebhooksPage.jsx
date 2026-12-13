@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useState } from 'react';
 import * as webhooksApi from '../api/webhooks.js';
+import LineIcon from '../components/icons/LineIcons.jsx';
 import '../styles/webhooks.css';
 
 const EVENT_LABELS = {
@@ -7,6 +8,12 @@ const EVENT_LABELS = {
   'return.processed': 'مرتجع جديد',
   'customer.created': 'عميل جديد',
 };
+
+const EVENT_CARDS = [
+  { key: 'sale.created', icon: 'store', tone: 'primary', title: 'عملية بيع جديدة', hint: 'بتتبعت أول ما الفاتورة تتقفل' },
+  { key: 'return.processed', icon: 'undo', tone: 'warning', title: 'مرتجع', hint: 'لما صنف أو فاتورة ترجع' },
+  { key: 'customer.created', icon: 'userPlus', tone: 'neutral', title: 'عميل جديد', hint: 'لما عميل يتسجّل في البرنامج' },
+];
 
 const SHEET_MS = 260;
 const EMPTY_FORM = { name: '', url: '', events: ['sale.created'], is_active: true };
@@ -140,11 +147,26 @@ function WebhooksPage() {
     <div className="wh-page" dir="rtl">
       <header className="wh-header">
         <div>
-          <h1>Webhooks API</h1>
-          <p>ابعت إشعار فوري لأي سيستم خارجي (متجر، محاسبة، واتساب بوت) عند كل بيع أو مرتجع أو عميل جديد.</p>
+          <nav className="wh-crumb" aria-label="المسار">الإعدادات / التكاملات</nav>
+          <h1>Webhooks <span className="wh-badge">للمطورين</span></h1>
+          <p>ابعت إشعار فوري لأي سيستم خارجي (متجر إلكتروني، برنامج محاسبة، بوت واتساب) كل ما يحصل بيع أو مرتجع أو يتسجّل عميل جديد.</p>
         </div>
-        <button type="button" className="wh-btn wh-btn-primary" onClick={() => openSheet(null)}>+ ويب هوك جديد</button>
+        <button type="button" className="wh-btn wh-btn-primary" onClick={() => openSheet(null)}>
+          <LineIcon name="plus" size={18} /> ويب هوك جديد
+        </button>
       </header>
+
+      <ul className="wh-events">
+        {EVENT_CARDS.map((c) => (
+          <li key={c.key} className="wh-event">
+            <span className={`wh-event-icon is-${c.tone}`}><LineIcon name={c.icon} size={22} /></span>
+            <div>
+              <strong>{c.title}</strong>
+              <span>{c.hint}</span>
+            </div>
+          </li>
+        ))}
+      </ul>
 
       {newSecret && (
         <div className="wh-error" role="status">
@@ -157,12 +179,32 @@ function WebhooksPage() {
 
       {error && <div className="wh-error" role="alert">{error}</div>}
 
+      <div className="wh-body">
+        <aside className="wh-side">
+          <section className="wh-how">
+            <h2>إزاي بيشتغل؟</h2>
+            <ol>
+              <li>تضيف رابط السيستم وتختار الأحداث.</li>
+              <li>أول ما الحدث يحصل نبعت طلب POST فيه البيانات بصيغة JSON.</li>
+              <li>السيستم بتاعك يتحقق من التوقيع قبل ما يصدّق الطلب.</li>
+            </ol>
+          </section>
+          <section className="wh-sign">
+            <h2><LineIcon name="shield" size={20} /> كل طلب موقّع</h2>
+            <p>بنوقّع جسم الطلب بـ HMAC-SHA256 ونحط التوقيع في الهيدر ده:</p>
+            <pre dir="ltr"><code>{'POST /webhooks/foxcloud\nContent-Type: application/json\n'}<b>X-Fox-Signature:</b>{' sha256=…'}</code></pre>
+            <small>لو التوقيع مش مطابق، تجاهل الطلب.</small>
+          </section>
+        </aside>
+        <div className="wh-main">
       {loading ? (
         <div className="wh-empty">جاري التحميل…</div>
       ) : hooks.length === 0 ? (
         <div className="wh-empty wh-rise">
+          <span className="wh-empty-icon"><LineIcon name="webhook" size={40} /></span>
           <strong>مفيش ويب هوكس لسه</strong>
-          <span>أضف رابط وهنبعتله POST موقّع بـ HMAC-SHA256 في الهيدر <code>X-Fox-Signature</code>.</span>
+          <span>ضيف رابط السيستم اللي عايز يستقبل الأحداث، وإحنا هنبعتله طلب POST موقّع أول ما يحصل أي حدث تختاره.</span>
+          <button type="button" className="wh-btn wh-btn-dark" onClick={() => openSheet(null)}>ضيف أول ويب هوك</button>
         </div>
       ) : (
         <ul className="wh-list">
@@ -200,6 +242,8 @@ function WebhooksPage() {
           ))}
         </ul>
       )}
+        </div>
+      </div>
 
       {sheet && (
         <div className={`wh-backdrop ${sheetClosing ? 'is-closing' : ''}`} onMouseDown={(e) => { if (e.target === e.currentTarget) closeSheet(); }}>

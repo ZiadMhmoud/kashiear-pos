@@ -81,12 +81,14 @@ function lockDirectoryTree(dir) {
       }
     }
     if (!hasSymlink) {
-      const result = spawnSync(
-        'icacls',
-        [dir, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)F`, '/T', '/C'],
-        { windowsHide: true, timeout: 60000 }
-      );
-      return result.status === 0;
+      // Grant on the folder only; children inherit it. Passing /T with (OI)(CI) here would strip inheritance
+      // from every file and add an ACE that does not apply to files, leaving them with an empty ACL.
+      const opts = { windowsHide: true, timeout: 60000 };
+      const locked = spawnSync('icacls', [dir, '/inheritance:r', '/grant:r', `${user}:(OI)(CI)F`], opts);
+      if (locked.status !== 0) return false;
+      if (!fs.readdirSync(dir).length) return true;
+      // Re-inherit on everything inside (also repairs files left with an empty ACL by older versions).
+      return spawnSync('icacls', [path.join(dir, '*'), '/reset', '/T', '/C'], opts).status === 0;
     }
   }
 

@@ -238,3 +238,49 @@
     transition-duration: 1ms !important;
   }
 }
+
+/* Layout from the design: breadcrumb header, event cards, side guide + main list */
+.wh-page { max-width: 1280px; }
+.wh-crumb { color: var(--color-text-muted); font-size: var(--text-sm); margin-block-end: var(--space-2); }
+.wh-header h1 { display: flex; align-items: center; gap: var(--space-3); font-size: var(--text-3xl); font-weight: var(--weight-heavy); font-family: var(--font-numeric), var(--font-sans); }
+.wh-badge { font: var(--weight-bold) var(--text-xs) var(--font-sans); padding: var(--space-1) var(--space-3); border-radius: var(--radius-pill); background: var(--color-primary-soft); color: var(--color-primary); }
+.wh-header p { font-size: var(--text-md); line-height: var(--leading-normal); max-width: 680px; }
+.wh-btn { display: inline-flex; align-items: center; justify-content: center; gap: var(--space-2); min-height: var(--touch-min); }
+.wh-actions .wh-btn { min-height: var(--touch-min); }
+.wh-btn-dark { background: var(--color-inverse); border-color: var(--color-inverse); color: var(--color-on-inverse); }
+.wh-btn-dark:hover:not(:disabled) { background: var(--color-inverse); filter: brightness(1.25); }
+
+.wh-events { list-style: none; margin: 0 0 var(--space-5); padding: 0; display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: var(--space-4); }
+.wh-event { display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4); border: 1px solid var(--color-border); border-radius: var(--radius-lg); background: var(--color-surface); }
+.wh-event div { display: grid; gap: var(--space-1); }
+.wh-event strong { font-size: var(--text-lg); }
+.wh-event div span { color: var(--color-text-muted); font-size: var(--text-sm); }
+.wh-event-icon { display: grid; place-items: center; inline-size: 52px; block-size: 52px; border-radius: var(--radius-md); flex: none; }
+.wh-event-icon.is-primary { background: var(--color-primary-soft); color: var(--color-primary); }
+.wh-event-icon.is-warning { background: var(--color-warning-soft); color: var(--color-warning-text); }
+.wh-event-icon.is-neutral { background: var(--color-surface-muted); color: var(--color-text); }
+
+.wh-body { display: grid; grid-template-columns: minmax(280px, 380px) minmax(0, 1fr); gap: var(--space-5); align-items: start; }
+.wh-side { display: grid; gap: var(--space-4); }
+.wh-how, .wh-sign { padding: var(--space-5); border-radius: var(--radius-lg); }
+.wh-how { border: 1px solid var(--color-border); background: var(--color-surface); }
+.wh-how h2, .wh-sign h2 { display: flex; align-items: center; gap: var(--space-2); margin: 0 0 var(--space-4); font-size: var(--text-xl); }
+.wh-how ol { list-style: none; counter-reset: step; margin: 0; padding: 0; display: grid; gap: var(--space-4); }
+.wh-how li { counter-increment: step; display: flex; align-items: center; gap: var(--space-3); line-height: var(--leading-normal); }
+.wh-how li::before { content: counter(step); display: grid; place-items: center; inline-size: 36px; block-size: 36px; flex: none; border-radius: 50%; background: var(--color-primary-soft); color: var(--color-primary); font: var(--weight-bold) var(--text-md) var(--font-numeric); }
+.wh-sign { background: var(--color-inverse); color: var(--color-on-inverse); }
+.wh-sign h2 { color: var(--color-accent); }
+.wh-sign p { margin: 0 0 var(--space-3); line-height: var(--leading-normal); }
+.wh-sign pre { margin: 0 0 var(--space-3); padding: var(--space-4); border-radius: var(--radius-md); background: color-mix(in srgb, var(--color-on-inverse) 8%, transparent); font: var(--text-sm) / var(--leading-normal) var(--font-mono); overflow-x: auto; }
+.wh-sign pre b { color: var(--color-primary); font-weight: var(--weight-regular); }
+.wh-sign small { color: color-mix(in srgb, var(--color-on-inverse) 70%, transparent); }
+
+.wh-empty { background: var(--color-primary-soft); border-color: var(--color-primary); border-style: dashed; padding-block: var(--space-8); gap: var(--space-3); }
+.wh-empty-icon { display: grid; place-items: center; inline-size: 80px; block-size: 80px; border-radius: var(--radius-lg); background: var(--color-inverse); color: var(--color-primary); }
+.wh-empty .wh-btn-dark { margin-block-start: var(--space-3); }
+.wh-empty code { font-family: var(--font-mono); }
+.wh-list { grid-template-columns: repeat(auto-fill, minmax(300px, 1fr)); }
+
+@media (max-width: 960px) {
+  .wh-events, .wh-body { grid-template-columns: 1fr; }
+}

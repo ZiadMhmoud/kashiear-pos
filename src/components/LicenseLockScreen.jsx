@@ -4,6 +4,7 @@ import * as licenseApi from '../api/license.js';
 import eula from '../../shared/eula.json';
 import LegalDocumentText, { fillPlaceholders } from './LegalDocumentText.jsx';
 import LicenseDataBrowser from './LicenseDataBrowser.jsx';
+import Icon from './LockIcon.jsx';
 
 const EULA_VALUES = {
   product_name: eula.productName,
@@ -62,59 +63,56 @@ function ExportDataSection({ onOpenDataBrowser }) {
   const busy = busyAction !== '';
 
   return (
-    <form onSubmit={handlePreview} className="license-modal-form" style={{ marginTop: '20px' }}>
-      <div className="license-input-panel">
-        <span className="license-input-label">
-          📊 استعراض وأخذ نسخة من كل بيانات المتجر بحساب مدير النظام:
-        </span>
-        <p className="hwid-help-note" style={{ marginTop: 0, marginBottom: '10px' }}>
-          بياناتك محفوظة بالكامل على جهازك؛ يمكنك استعراض جميع الجداول وتصديرها سواء قررت الاستمرار وتفعيل البرنامج أم لا.
-        </p>
-        <div style={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: '12px' }}>
+    <form onSubmit={handlePreview} className="license-modal-form lk-export">
+      <h3 className="lk-step-title">
+        <span className="lk-step-num">2</span>
+        <span>استعراض وأخذ نسخة من بيانات المتجر</span>
+      </h3>
+      <p className="lk-step-hint">
+        سجّل دخول بحساب مدير النظام لاستعراض كل الجداول وتصديرها، سواء قررت الاستمرار وتفعيل البرنامج أو لا.
+      </p>
+      <div className="lk-fields">
+        <label className="lk-field">
+          <span>اسم المستخدم</span>
           <input
             aria-label="اسم مستخدم المدير"
             className="form-input"
-            placeholder="اسم المستخدم"
+            placeholder="admin"
             value={username}
             onChange={(e) => setUsername(e.target.value)}
             autoComplete="username"
             required
           />
+        </label>
+        <label className="lk-field">
+          <span>كلمة المرور</span>
           <input
             aria-label="كلمة مرور المدير"
             type="password"
             className="form-input"
-            placeholder="كلمة المرور"
+            placeholder="••••••••"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             autoComplete="current-password"
             required
           />
-        </div>
+        </label>
       </div>
       {error && (
-        <div className="license-modal-error" role="alert" style={{ marginTop: '10px' }}>
+        <div className="license-modal-error" role="alert">
           <span>⚠️</span>
           <span>{error}</span>
         </div>
       )}
       {message && <p className="hwid-help-note" role="status">{message}</p>}
       <div className="license-export-actions">
-        <button
-          type="submit"
-          className="license-btn-submit"
-          style={{ flex: 1, justifyContent: 'center' }}
-          disabled={busy}
-        >
-          {busyAction === 'preview' ? '⏳ جاري التحقق...' : '📊 استعراض البيانات وأخذ نسخة'}
+        <button type="submit" className="lk-btn-dark" disabled={busy}>
+          <Icon name="chart" />
+          {busyAction === 'preview' ? 'جاري التحقق...' : 'استعراض البيانات وأخذ نسخة'}
         </button>
-        <button
-          type="button"
-          className="license-btn-cancel"
-          onClick={handleExport}
-          disabled={busy}
-        >
-          {busyAction === 'export' ? '⏳ جاري التصدير...' : '📤 تصدير Excel مباشر'}
+        <button type="button" className="license-btn-cancel" onClick={handleExport} disabled={busy}>
+          <Icon name="sheet" />
+          {busyAction === 'export' ? 'جاري التصدير...' : 'تصدير Excel مباشر'}
         </button>
       </div>
     </form>
@@ -136,7 +134,7 @@ function lockHeading(verificationError, reason) {
   }
   return {
     title: 'انتهت الفترة التجريبية (30 يوماً)',
-    body: 'يرجى تفعيل البرنامج بواسطة مفتاح التفعيل الخاص بك لمتابعة الاستخدام. بيانات المتجر محفوظة ويمكنك استعراضها وتصديرها بالأسفل سواء قررت التفعيل أم لا.',
+    body: 'فعّل البرنامج بمفتاح التفعيل الخاص بك عشان تكمل شغلك. بيانات المتجر محفوظة، وتقدر تستعرضها وتصدّرها سواء قررت التفعيل أو لا.',
   };
 }
 
@@ -180,16 +178,47 @@ function LicenseLockScreen({ hwid, error: verificationError, reason = '', onRetr
     }
   }
 
+  const canActivate = serialKey.trim() && acceptedEula;
+  const isDefaultLock = !verificationError && !reason;
+
   return (
     <div className="license-lock-screen">
-      <div className="license-lock-box">
-        <div className="license-lock-header">
-          <div className="license-lock-icon">🔒</div>
-          <h2>{heading.title}</h2>
-          <p>{heading.body}</p>
-        </div>
+      <div className="lk-shell">
+        <aside className="lk-side">
+          <div className="lk-brand">
+            <span className="lk-brand-logo"><Icon name="fox" /></span>
+            <div>
+              <strong>foxcloud POS</strong>
+              <small>نظام ERP متكامل متعدد القطاعات</small>
+            </div>
+          </div>
 
-        <div className="license-modal-content" style={{ padding: '24px 28px' }}>
+          <span className="lk-badge"><Icon name="lock" /> البرنامج مقفول مؤقتًا</span>
+          <div className="license-lock-header">
+            <h2>{heading.title}</h2>
+            <p>{heading.body}</p>
+          </div>
+
+          {isDefaultLock && (
+            <div className="lk-trial">
+              <div className="lk-trial-row">
+                <span>الفترة التجريبية</span>
+                <b>30 / 30 يومًا</b>
+              </div>
+              <div className="lk-trial-bar"><i /></div>
+              <small>انتهت المدة — مطلوب التفعيل للمتابعة</small>
+            </div>
+          )}
+
+          <ul className="lk-points">
+            <li><span><Icon name="shield" /></span>بياناتك محفوظة بالكامل على جهازك</li>
+            <li><span><Icon name="monitor" /></span>مفتاح التفعيل مرتبط بمعرّف جهازك الفريد</li>
+            <li><span><Icon name="download" /></span>تقدر تاخد نسخة Excel من كل الجداول في أي وقت</li>
+          </ul>
+          <div className="lk-side-foot">© foxcloud POS</div>
+        </aside>
+
+        <main className="lk-main">
           {error && (
             <div className="license-modal-error">
               <span>⚠️</span>
@@ -210,38 +239,41 @@ function LicenseLockScreen({ hwid, error: verificationError, reason = '', onRetr
             </button>
           )}
 
-          {/* Machine ID */}
-          <div className="license-hwid-panel">
-            <div className="license-hwid-header">
-              <span>💻</span>
-              <span>معرّف جهازك الفريد (Machine ID):</span>
-            </div>
-            <div className="license-hwid-display">
-              <code className="hwid-code-text">{hwid || '---'}</code>
-              <button
-                type="button"
-                className={`hwid-copy-action ${copied ? 'copied' : ''}`}
-                onClick={handleCopyHwid}
-                disabled={!hwid}
-              >
-                {copied ? '✓ تم النسخ' : '📋 نسخ الرمز'}
-              </button>
-            </div>
-            <p className="hwid-help-note">
-              أرسل هذا الرمز للمطور لاستلام مفتاح التفعيل المعتمد الخاص بهذا الجهاز.
-            </p>
-          </div>
+          <form onSubmit={handleActivate} className="license-modal-form lk-activate">
+            <h3 className="lk-step-title">
+              <span className="lk-step-num">1</span>
+              <span>تفعيل البرنامج</span>
+            </h3>
 
-          <form onSubmit={handleActivate} className="license-modal-form" style={{ marginTop: '8px' }}>
+            <div className="license-hwid-panel">
+              <div className="license-hwid-header">معرّف جهازك الفريد (Machine ID)</div>
+              <div className="license-hwid-display">
+                <code className="hwid-code-text">{hwid || '---'}</code>
+                <button
+                  type="button"
+                  className={`hwid-copy-action ${copied ? 'copied' : ''}`}
+                  onClick={handleCopyHwid}
+                  disabled={!hwid}
+                >
+                  <Icon name={copied ? 'check' : 'copy'} />
+                  {copied ? 'تم النسخ' : 'نسخ الرمز'}
+                </button>
+              </div>
+              <p className="hwid-help-note">
+                ابعت الرمز ده للمطور عشان تستلم مفتاح التفعيل المعتمد لجهازك.
+              </p>
+            </div>
+
             <div className="license-input-panel">
               <label htmlFor="serial-key-input" className="license-input-label">
-                <span>🔐 أدخل مفتاح التفعيل (Serial Key):</span>
+                مفتاح التفعيل (Serial Key)
               </label>
               <input
                 id="serial-key-input"
                 type="text"
+                dir="ltr"
                 className="license-key-textbox"
-                placeholder="الصق مفتاح التفعيل هنا (يبدأ بـ FOX1-)"
+                placeholder="FOX1-XXXX-XXXX-XXXX"
                 value={serialKey}
                 onChange={(e) => setSerialKey(e.target.value)}
                 required
@@ -251,23 +283,22 @@ function LicenseLockScreen({ hwid, error: verificationError, reason = '', onRetr
             </div>
 
             {/* التفعيل هو لحظة إبرام العقد، فالموافقة شرط قبله ومتسجلة معاه. */}
-            <div className="license-eula-panel" style={{ marginTop: '16px' }}>
-              <label style={{ display: 'flex', gap: '8px', alignItems: 'flex-start', fontSize: '13px', lineHeight: 1.8, cursor: 'pointer' }}>
+            <div className="license-eula-panel">
+              <label className="lk-eula-check">
                 <input
                   type="checkbox"
                   checked={acceptedEula}
                   onChange={(e) => setAcceptedEula(e.target.checked)}
-                  style={{ marginTop: '4px' }}
                 />
                 <span>{fillPlaceholders(eula.acceptanceText, EULA_VALUES)}</span>
               </label>
               <button
                 type="button"
-                className="hwid-copy-action"
-                style={{ marginTop: '8px' }}
+                className="lk-link"
                 onClick={() => setEulaOpen((value) => !value)}
               >
-                {eulaOpen ? 'إخفاء نص العقد' : `اقرا ${eula.title} (نسخة ${eula.version})`}
+                <Icon name="doc" />
+                {eulaOpen ? 'إخفاء نص العقد' : `اقرأ ${eula.title} (نسخة ${eula.version})`}
               </button>
               {eulaOpen && (
                 <LegalDocumentText
@@ -278,22 +309,17 @@ function LicenseLockScreen({ hwid, error: verificationError, reason = '', onRetr
               )}
             </div>
 
-            <button
-              type="submit"
-              className="license-btn-submit"
-              style={{ width: '100%', justifyContent: 'center', marginTop: '20px', padding: '13px 24px', fontSize: '15px' }}
-              disabled={loading || !serialKey.trim() || !acceptedEula}
-            >
-              {loading ? '⏳ جاري التحقق والتفعيل...' : '🚀 تفعيل البرنامج ومتابعة الاستخدام'}
+            <button type="submit" className="license-btn-submit lk-activate-btn" disabled={loading || !canActivate}>
+              <Icon name={canActivate ? 'check' : 'lock'} />
+              {loading ? 'جاري التحقق والتفعيل...' : 'تفعيل البرنامج ومتابعة الاستخدام'}
             </button>
+            {!canActivate && !loading && (
+              <p className="lk-activate-hint">أدخل مفتاح التفعيل ووافق على الاتفاقية عشان يتفعّل الزر</p>
+            )}
           </form>
 
           <ExportDataSection onOpenDataBrowser={setBrowserData} />
-
-          <div style={{ textAlign: 'center', marginTop: '16px', fontSize: '11.5px', color: '#94a3b8' }}>
-            foxcloud POS · نظام ERP متكامل متعدد القطاعات
-          </div>
-        </div>
+        </main>
       </div>
 
       {browserData && (

@@ -30,6 +30,16 @@ function supportsAutomaticUpdates({
   return platform === 'linux' && Boolean(appImage);
 }
 
+// electron-updater errors embed the raw HTTP headers and URLs; log them, show only a short Arabic message.
+function describeUpdateError(error, fallback) {
+  const text = String(error?.message || '');
+  if (/ENOTFOUND|ECONNREFUSED|ETIMEDOUT|ECONNRESET|EAI_AGAIN|net::ERR_/i.test(text)) return 'لا يوجد اتصال بالإنترنت، حاول لاحقًا.';
+  if (/\b404\b|Cannot find (latest|channel)|No published versions/i.test(text)) return 'ملف التحديث غير منشور على الخادم بعد.';
+  if (/\b(403|429)\b|rate limit/i.test(text)) return 'تم تجاوز حد الطلبات من GitHub. حاول بعد قليل.';
+  if (/sha512|checksum|signature|not signed/i.test(text)) return 'فشل التحقق من سلامة ملف التحديث، لم يتم تثبيته.';
+  return fallback;
+}
+
 function getUpdateStatus() {
   return {
     ...updateState,
@@ -67,7 +77,7 @@ function check() {
     })
     .catch((error) => {
       log.error('Automatic update check failed:', error);
-      publishUpdateStatus({ state: 'error', error: error.message || 'تعذر التحقق من التحديثات' });
+      publishUpdateStatus({ state: 'error', error: describeUpdateError(error, 'تعذر التحقق من التحديثات') });
       return getUpdateStatus();
     })
     .finally(() => {
@@ -123,7 +133,7 @@ function configureUpdater() {
   });
   autoUpdater.on('error', (error) => {
     log.error('Automatic update failed:', error);
-    publishUpdateStatus({ state: 'error', error: error.message || 'فشل تنزيل التحديث' });
+    publishUpdateStatus({ state: 'error', error: describeUpdateError(error, 'فشل تنزيل التحديث') });
   });
   autoUpdater.on('update-downloaded', (info) => {
     publishUpdateStatus({
@@ -161,4 +171,5 @@ module.exports = {
   markUpdateRequired,
   installDownloadedUpdate,
   supportsAutomaticUpdates,
+  describeUpdateError,
 };

@@ -66,16 +66,6 @@ function formatRelativeTime(dateString) {
   return `منذ ${diffInDays} يوم`;
 }
 
-const footerButton = {
-  background: 'transparent',
-  border: 'none',
-  color: '#94A3B8',
-  fontSize: '11.5px',
-  fontWeight: '600',
-  cursor: 'pointer',
-  padding: '2px 8px',
-};
-
 function NotificationBell({ onNavigate }) {
   const { notifications, unreadCount, markAsRead, markAllAsRead, clearAll } = useNotifications();
   const { currentUser } = useUser();
@@ -182,258 +172,67 @@ function NotificationBell({ onNavigate }) {
 
       {/* Dropdown Panel */}
       {isOpen && (
-        <div
-          className="notifications-dropdown-panel"
-          style={{
-            position: 'absolute',
-            top: '46px',
-            right: '0',
-            width: '380px',
-            maxWidth: 'calc(100vw - 40px)',
-            maxHeight: '500px',
-            background: '#FFFFFF',
-            borderRadius: '16px',
-            boxShadow: '0 16px 40px rgba(0,0,0,0.25), 0 4px 12px rgba(0,0,0,0.1)',
-            border: '1px solid #CBD5E1',
-            zIndex: 99999,
-            display: 'flex',
-            flexDirection: 'column',
-            overflow: 'hidden',
-            direction: 'rtl',
-            animation: 'fadeIn 0.2s ease',
-          }}
-        >
-          {/* Header */}
-          <div
-            style={{
-              padding: '14px 16px',
-              borderBottom: '1px solid #E2E8F0',
-              display: 'flex',
-              justifyContent: 'space-between',
-              alignItems: 'center',
-              background: '#F8FAFC',
-            }}
-          >
-            <div style={{ display: 'flex', alignItems: 'center', gap: '8px' }}>
-              <span style={{ fontSize: '16px' }}>🔔</span>
-              <strong style={{ fontSize: '14px', color: '#0F172A' }}>مركز الإشعارات</strong>
-              {unreadCount > 0 && (
-                <span
-                  style={{
-                    background: '#FEE2E2',
-                    color: '#DC2626',
-                    fontSize: '11px',
-                    fontWeight: '800',
-                    padding: '2px 7px',
-                    borderRadius: '12px',
-                  }}
-                >
-                  {unreadCount} جديد
-                </span>
-              )}
+        <div className="np-panel">
+          <div className="np-head">
+            <div className="np-title">
+              <span aria-hidden="true">🔔</span>
+              <strong>الإشعارات</strong>
+              {unreadCount > 0 && <span className="np-badge">{unreadCount} جديد</span>}
             </div>
-
             {unreadCount > 0 && (
-              <button
-                type="button"
-                onClick={markAllAsRead}
-                style={{
-                  background: 'transparent',
-                  border: 'none',
-                  color: 'var(--primary-color)',
-                  fontSize: '11.5px',
-                  fontWeight: '700',
-                  cursor: 'pointer',
-                  padding: '2px 4px',
-                }}
-              >
-                تحديد الكل كمقروء ✓
+              <button type="button" className="np-readall" onClick={markAllAsRead}>
+                تعليم الكل كمقروء ✓
               </button>
             )}
           </div>
 
-          {/* Filter Tabs */}
-          <div
-            style={{
-              display: 'flex',
-              padding: '8px 12px',
-              gap: '6px',
-              borderBottom: '1px solid #F1F5F9',
-              background: '#FFFFFF',
-            }}
-          >
-            <button
-              type="button"
-              onClick={() => setFilter('all')}
-              style={{
-                flex: 1,
-                padding: '4px 8px',
-                fontSize: '11.5px',
-                fontWeight: '700',
-                borderRadius: '6px',
-                border: 'none',
-                cursor: 'pointer',
-                background: filter === 'all' ? 'var(--primary-color)' : '#F1F5F9',
-                color: filter === 'all' ? '#FFFFFF' : '#475569',
-              }}
-            >
+          <div className="np-tabs">
+            <button type="button" className={`np-tab ${filter === 'all' ? 'is-active' : ''}`} onClick={() => setFilter('all')}>
               الكل ({notifications.length})
             </button>
-            <button
-              type="button"
-              onClick={() => setFilter('unread')}
-              style={{
-                flex: 1,
-                padding: '4px 8px',
-                fontSize: '11.5px',
-                fontWeight: '700',
-                borderRadius: '6px',
-                border: 'none',
-                cursor: 'pointer',
-                background: filter === 'unread' ? 'var(--primary-color)' : '#F1F5F9',
-                color: filter === 'unread' ? '#FFFFFF' : '#475569',
-              }}
-            >
+            <button type="button" className={`np-tab ${filter === 'unread' ? 'is-active' : ''}`} onClick={() => setFilter('unread')}>
               غير مقروءة ({unreadCount})
             </button>
           </div>
 
-          {/* List Content */}
-          <div style={{ flex: 1, overflowY: 'auto', maxHeight: '340px' }}>
+          <div className="np-list">
             {filteredList.length === 0 ? (
-              <div style={{ textAlign: 'center', padding: '36px 20px', color: '#94A3B8' }}>
-                <div style={{ fontSize: '32px', marginBottom: '8px', opacity: 0.7 }}>📭</div>
-                <div style={{ fontSize: '13px', fontWeight: '700', color: '#64748B' }}>لا توجد إشعارات حالياً</div>
-                <div style={{ fontSize: '11.5px', marginTop: '2px' }}>ستظهر التنبيهات هنا فور حدوث أي عملية</div>
+              <div className="np-empty">
+                <div style={{ fontSize: '32px', marginBottom: '8px' }}>📭</div>
+                <strong>لا توجد إشعارات حالياً</strong>
+                <div style={{ fontSize: '0.85rem', marginTop: '2px' }}>ستظهر التنبيهات هنا فور حدوث أي عملية</div>
               </div>
             ) : (
-              <div style={{ display: 'flex', flexDirection: 'column' }}>
-                {filteredList.map((n) => {
-                  const isUnread = n.is_read === 0;
-                  return (
-                    <div
-                      key={n.id}
-                      onClick={() => handleItemClick(n)}
-                      style={{
-                        padding: '12px 14px',
-                        borderBottom: '1px solid #F1F5F9',
-                        display: 'flex',
-                        gap: '12px',
-                        alignItems: 'flex-start',
-                        background: isUnread ? '#F0F7FF' : '#FFFFFF',
-                        cursor: 'pointer',
-                        transition: 'background 0.15s ease',
-                      }}
-                      onMouseEnter={(e) => {
-                        e.currentTarget.style.background = isUnread ? '#E0EFFF' : '#F8FAFC';
-                      }}
-                      onMouseLeave={(e) => {
-                        e.currentTarget.style.background = isUnread ? '#F0F7FF' : '#FFFFFF';
-                      }}
-                    >
-                      {/* Icon Bubble */}
-                      <div
-                        style={{
-                          width: '32px',
-                          height: '32px',
-                          borderRadius: '8px',
-                          background: isUnread ? '#DBEAFE' : '#F1F5F9',
-                          display: 'flex',
-                          alignItems: 'center',
-                          justifyContent: 'center',
-                          fontSize: '16px',
-                          flexShrink: 0,
-                        }}
-                      >
-                        {getNotificationIcon(n.type)}
+              filteredList.map((n) => {
+                const isUnread = n.is_read === 0;
+                return (
+                  <div key={n.id} className={`np-item ${isUnread ? 'is-unread' : ''}`} onClick={() => handleItemClick(n)}>
+                    <div className="np-icon">{getNotificationIcon(n.type)}</div>
+                    <div className="np-main">
+                      <div className="np-row">
+                        <span className="np-time">
+                          {isUnread && <i className="np-dot" />}
+                          {formatRelativeTime(n.created_at)}
+                        </span>
                       </div>
-
-                      {/* Content */}
-                      <div style={{ flex: 1, minWidth: 0 }}>
-                        <div style={{ display: 'flex', justifyContent: 'space-between', alignItems: 'center', marginBottom: '2px' }}>
-                          <strong
-                            style={{
-                              fontSize: '12.5px',
-                              color: isUnread ? '#1E3A8A' : '#0F172A',
-                              fontWeight: isUnread ? '800' : '700',
-                              whiteSpace: 'nowrap',
-                              overflow: 'hidden',
-                              textOverflow: 'ellipsis',
-                            }}
-                          >
-                            {n.title}
-                          </strong>
-                          <span style={{ fontSize: '10.5px', color: '#94A3B8', flexShrink: 0 }}>
-                            {formatRelativeTime(n.created_at)}
-                          </span>
-                        </div>
-
-                        <p
-                          style={{
-                            fontSize: '11.5px',
-                            color: isUnread ? '#334155' : '#64748B',
-                            margin: 0,
-                            lineHeight: 1.4,
-                            wordBreak: 'break-word',
-                          }}
-                        >
-                          {n.message}
-                        </p>
-
-                        {n.link_page && (
-                          <div style={{ marginTop: '4px', fontSize: '11px', color: 'var(--primary-color)', fontWeight: '700' }}>
-                            انقر للانتقال ↵
-                          </div>
-                        )}
-                      </div>
-
-                      {/* Unread indicator dot */}
-                      {isUnread && (
-                        <span
-                          style={{
-                            width: '7px',
-                            height: '7px',
-                            borderRadius: '50%',
-                            background: 'var(--primary-color)',
-                            flexShrink: 0,
-                            marginTop: '6px',
-                          }}
-                        />
-                      )}
+                      <strong>{n.title}</strong>
+                      <p className="np-msg">{n.message}</p>
+                      {n.link_page && <span className="np-go">انقر للانتقال ←</span>}
                     </div>
-                  );
-                })}
-              </div>
+                  </div>
+                );
+              })
             )}
           </div>
 
-          {/* Footer */}
-          <div
-            style={{
-              padding: '10px 14px',
-              borderTop: '1px solid #E2E8F0',
-              background: '#F8FAFC',
-              display: 'flex',
-              flexDirection: 'column',
-              gap: '6px',
-              alignItems: 'center',
-            }}
-          >
+          <div className="np-foot">
             {testNote && (
-              <span role="status" style={{ fontSize: '11.5px', fontWeight: 700, color: testNote.ok ? '#15803D' : '#B3261E', textAlign: 'center' }}>{testNote.text}</span>
+              <span role="status" style={{ fontSize: '0.85rem', fontWeight: 700, color: testNote.ok ? '#15803D' : '#B3261E', textAlign: 'center' }}>{testNote.text}</span>
             )}
-            <div style={{ display: 'flex', gap: '14px', justifyContent: 'center' }}>
-              <button type="button" onClick={sendTest} style={footerButton}>🔔 إشعار تجريبي</button>
+            <div className="np-foot__row">
+              <button type="button" onClick={sendTest}>🔔 إرسال إشعار تجريبي</button>
               {canClearAll && notifications.length > 0 && (
-                <button
-                  type="button"
-                  onClick={clearAll}
-                  style={footerButton}
-                  onMouseEnter={(e) => (e.target.style.color = '#EF4444')}
-                  onMouseLeave={(e) => (e.target.style.color = '#94A3B8')}
-                >
-                  🗑️ مسح كافة الإشعارات
-                </button>
+                <button type="button" className="np-danger" onClick={clearAll}>🗑️ مسح كل الإشعارات</button>
               )}
             </div>
           </div>

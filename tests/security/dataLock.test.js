@@ -32,9 +32,13 @@ describe('sensitive data directory permissions', () => {
     if (process.platform === 'win32') {
       expect(spawnSync).toHaveBeenCalledWith(
         'icacls',
-        expect.arrayContaining(['/T', '/C']),
+        expect.arrayContaining(['/reset', '/T', '/C']),
         expect.objectContaining({ windowsHide: true })
       );
+      // /T must never be combined with the folder-only (OI)(CI) grant: that empties every file's ACL.
+      for (const [, args] of spawnSync.mock.calls) {
+        if (args.includes('/grant:r') && args.some((a) => a.includes('(OI)(CI)'))) expect(args).not.toContain('/T');
+      }
     } else {
       for (const folder of folders) {
         expect(fs.statSync(path.join(root, folder)).mode & 0o777).toBe(0o700);

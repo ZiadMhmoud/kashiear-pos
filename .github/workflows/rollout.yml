@@ -27,7 +27,7 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           PERCENT: ${{ inputs.percent }}
         run: |
-          release=$(gh api "repos/ZIADMMX/fox-releases/releases/latest")
+          release=$(gh api "repos/ZiadMhmoud/fox-releases/releases/latest")
           release_id=$(echo "$release" | jq -r .id)
           for asset_name in latest.yml latest-mac.yml latest-linux.yml; do
             asset_id=$(echo "$release" | jq -r --arg name "$asset_name" '.assets[] | select(.name==$name) | .id' | head -n1)
@@ -35,10 +35,10 @@ jobs:
               echo "::error::Missing updater manifest $asset_name."
               exit 1
             fi
-            gh api -H "Accept: application/octet-stream" "repos/ZIADMMX/fox-releases/releases/assets/$asset_id" > "$asset_name"
+            gh api -H "Accept: application/octet-stream" "repos/ZiadMhmoud/fox-releases/releases/assets/$asset_id" > "$asset_name"
             node scripts/set-rollout.js "$asset_name" "$PERCENT"
-            gh api --method DELETE "repos/ZIADMMX/fox-releases/releases/assets/$asset_id"
-            gh api --method POST "https://uploads.github.com/repos/ZIADMMX/fox-releases/releases/$release_id/assets?name=$asset_name" \
+            gh api --method DELETE "repos/ZiadMhmoud/fox-releases/releases/assets/$asset_id"
+            gh api --method POST "https://uploads.github.com/repos/ZiadMhmoud/fox-releases/releases/$release_id/assets?name=$asset_name" \
               -H "Content-Type: application/x-yaml" --input "$asset_name"
             printf '%s: rollout %s%%\n' "$asset_name" "$PERCENT"
           done

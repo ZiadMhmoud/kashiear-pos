@@ -1,16 +1,25 @@
 const https = require('node:https');
 
-const OWNER = 'ZIADMMX';
+const OWNER = 'ZiadMhmoud';
 const REPOSITORY = 'fox-releases';
 const PAGE_SIZE = 100;
 const MAX_PAGES = 20;
 const MAX_RESPONSE_BYTES = 3 * 1024 * 1024;
 const MAX_RELEASE_NOTES_LENGTH = 20_000;
 const CACHE_DURATION_MS = 15 * 60 * 1000;
+const MIN_REFRESH_INTERVAL_MS = 30 * 1000;
 
 let cachedReleases = null;
 let cachedAt = 0;
 let pendingRequest = null;
+
+// User-facing Arabic text; the raw status never reaches the UI.
+function describeHttpError(status) {
+  if (status === 404) return 'مستودع الإصدارات غير متاح حاليًا (غير منشور أو خاص). تواصل مع الدعم.';
+  if (status === 403 || status === 429) return 'تم تجاوز حد الطلبات المسموح من GitHub. حاول بعد قليل.';
+  if (status >= 500) return 'خدمة GitHub غير متاحة مؤقتًا. حاول بعد قليل.';
+  return `تعذر تحميل سجل الإصدارات (رمز ${status}).`;
+}
 
 function normalizeRelease(release) {
   if (!release || release.draft || release.prerelease || typeof release.tag_name !== 'string') return null;
@@ -45,7 +54,7 @@ function fetchReleasePage(page) {
     }, (response) => {
       if (response.statusCode !== 200) {
         response.resume();
-        reject(new Error(`GitHub release history request failed with HTTP ${response.statusCode}`));
+        reject(new Error(describeHttpError(response.statusCode)));
         return;
       }
 
@@ -85,13 +94,15 @@ async function fetchAllReleases() {
     releases.push(...batch.map(normalizeRelease).filter(Boolean));
     if (batch.length < PAGE_SIZE) break;
   }
-  return releases;
+  // Newest first, whatever order GitHub returned (it sorts by creation, not publication).
+  return releases.sort((a, b) => Date.parse(b.publishedAt || 0) - Date.parse(a.publishedAt || 0));
 }
 
 async function getReleaseHistory(forceRefresh = false) {
-  if (!forceRefresh && cachedReleases && Date.now() - cachedAt < CACHE_DURATION_MS) {
-    return cachedReleases;
-  }
+  const age = Date.now() - cachedAt;
+  // Forced refresh is throttled: unauthenticated GitHub allows only 60 requests/hour per IP.
+  const fresh = age < (forceRefresh ? MIN_REFRESH_INTERVAL_MS : CACHE_DURATION_MS);
+  if (cachedReleases && fresh) return cachedReleases;
   if (pendingRequest) return pendingRequest;
 
   pendingRequest = fetchAllReleases()
@@ -100,6 +111,11 @@ async function getReleaseHistory(forceRefresh = false) {
       cachedAt = Date.now();
       return releases;
     })
+    // Offline or rate-limited: keep showing the last good list instead of an empty error page.
+    .catch((error) => {
+      if (cachedReleases) return cachedReleases;
+      throw error;
+    })
     .finally(() => {
       pendingRequest = null;
     });
@@ -107,4 +123,4 @@ async function getReleaseHistory(forceRefresh = false) {
   return pendingRequest;
 }
 
-module.exports = { getReleaseHistory, normalizeRelease };
+module.exports = { getReleaseHistory, normalizeRelease, describeHttpError };
