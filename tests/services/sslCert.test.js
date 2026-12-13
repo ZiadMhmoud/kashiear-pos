@@ -338,6 +338,20 @@ describe('sslCert — Self-Signed Certificate Manager', () => {
       expect(der.indexOf(ipBytes)).toBeGreaterThan(-1);
     });
 
+    test('a random serial that starts with zero bytes still gives a parseable certificate', () => {
+      const realRandomBytes = crypto.randomBytes;
+      const spy = jest.spyOn(crypto, 'randomBytes').mockImplementation((size, ...rest) => (
+        size === 16 ? Buffer.concat([Buffer.from([0x00, 0x01]), Buffer.alloc(14, 7)]) : realRandomBytes(size, ...rest)
+      ));
+      try {
+        const { getOrCreateCert } = require('../../electron/security/sslCert');
+        const { cert } = getOrCreateCert(tmpDir);
+        expect(() => new crypto.X509Certificate(cert)).not.toThrow();
+      } finally {
+        spy.mockRestore();
+      }
+    });
+
     test('certificate is a trusted CA with a matching private key and server identity', () => {
       const { getOrCreateCert } = require('../../electron/security/sslCert');
       const { key, cert: pem } = getOrCreateCert(tmpDir);

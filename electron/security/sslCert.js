@@ -40,8 +40,11 @@ function utf8str(s)     { return tlv(0x0c, Buffer.from(s, 'utf8')); }
 function bitstr(buf)    { return tlv(0x03, Buffer.concat([Buffer.from([0x00]), buf])); }
 function octetstr(buf)  { return tlv(0x04, buf); }
 function integer(buf)   {
-  // Prepend 0x00 if high bit set (positive)
-  const b = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  // DER integers are minimal: drop redundant leading zero bytes, then prepend 0x00 if the high bit is set (positive).
+  const raw = Buffer.isBuffer(buf) ? buf : Buffer.from(buf);
+  let start = 0;
+  while (start < raw.length - 1 && raw[start] === 0) start += 1;
+  const b = raw.subarray(start);
   return tlv(0x02, (b[0] & 0x80) ? Buffer.concat([Buffer.from([0x00]), b]) : b);
 }
 function ctx(tag, contents) {
