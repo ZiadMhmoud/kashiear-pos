@@ -720,6 +720,23 @@ function Sidebar({ activePage, onNavigate, currentUser, onLogout, onOpenProfile,
       <div className="sidebar-footer">
         <button
           type="button"
+          className={`sidebar-updates-btn ${activePage === 'updates' ? 'active' : ''}`}
+          onClick={() => onNavigate('updates')}
+          title={isCollapsed ? 'تحديثات Fox' : undefined}
+          aria-label={isCollapsed ? 'تحديثات Fox' : undefined}
+          aria-current={activePage === 'updates' ? 'page' : undefined}
+        >
+          <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="M20 16.2A4.8 4.8 0 0 0 18 7h-1.1A7 7 0 1 0 4 15.3" />
+            <path d="M12 12v9m0 0-3-3m3 3 3-3" />
+          </svg>
+          <span className="sidebar-link-label">تحديثات Fox</span>
+          <svg className="sidebar-review-chevron" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+            <path d="m15 6-6 6 6 6" />
+          </svg>
+        </button>
+        <button
+          type="button"
           className="sidebar-review-btn"
           onClick={onOpenReview}
           title={isCollapsed ? 'قيّم تجربتك' : undefined}
