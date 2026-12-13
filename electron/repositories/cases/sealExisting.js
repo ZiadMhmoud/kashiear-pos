@@ -21,6 +21,12 @@ function sealExistingLegalFields() {
         .run(sealField(row.decision), sealField(row.notes), row.id);
       sealed += 1;
     }
+    for (const row of db.prepare('SELECT id, subject, details FROM legal_client_interactions').all()) {
+      if (!needsSeal(row.subject) && !needsSeal(row.details)) continue;
+      db.prepare('UPDATE legal_client_interactions SET subject = ?, details = ? WHERE id = ?')
+        .run(sealField(row.subject), sealField(row.details), row.id);
+      sealed += 1;
+    }
     for (const row of db.prepare('SELECT id, number FROM customer_power_of_attorneys').all()) {
       if (!needsSeal(row.number)) continue;
       db.prepare('UPDATE customer_power_of_attorneys SET number = ? WHERE id = ?').run(sealField(row.number), row.id);

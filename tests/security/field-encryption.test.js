@@ -56,6 +56,20 @@ describe('legal field encryption', () => {
     expect(casesRepo.getSessionById(session.id).decision).toBe('old plain');
   });
 
+  it('client interactions are sealed, read back plain, searchable and sealed by the one-time pass', () => {
+    const interactions = require('../../electron/repositories/legalClientInteractions.repository');
+    const made = interactions.create({ customer_id: clientId, type: 'note', subject: 'private subject', details: 'private detail' });
+    const raw = db.prepare('SELECT subject, details FROM legal_client_interactions WHERE id = ?').get(made.id);
+    expect(isSealed(raw.subject)).toBe(true);
+    expect(isSealed(raw.details)).toBe(true);
+    expect(made.subject).toBe('private subject');
+    expect(interactions.getByCustomerId(clientId)[0].details).toBe('private detail');
+    expect(casesRepo.getAllCases({ search: 'private detail' }).length).toBeGreaterThan(0);
+    db.prepare("UPDATE legal_client_interactions SET subject = 'old plain', details = NULL").run();
+    expect(sealExistingLegalFields()).toBeGreaterThanOrEqual(1);
+    expect(interactions.getByCustomerId(clientId)[0].subject).toBe('old plain');
+  });
+
   it('client POA number is sealed and read back plain', () => {
     const mandate = customersRepo.createPowerOfAttorney({ customer_id: clientId, number: '777', issued_at: '2026-01-01', scope: 'all' });
     expect(mandate.number).toBe('777');

@@ -2,8 +2,8 @@ const { db } = require('../database/db');
 
 function create(product) {
   const stmt = db.prepare(`
-    INSERT INTO products (name, description, category_id, image_path, kind, is_service)
-    VALUES (?, ?, ?, ?, ?, ?)
+    INSERT INTO products (name, description, category_id, image_path, kind, is_service, unit)
+    VALUES (?, ?, ?, ?, ?, ?, ?)
   `);
   const result = stmt.run(
     product.name,
@@ -11,7 +11,8 @@ function create(product) {
     product.categoryId || null,
     product.imagePath || null,
     product.kind || 'stock',
-    product.kind === 'menu' ? 1 : 0
+    product.kind === 'menu' ? 1 : 0,
+    product.unit || null
   );
   return result.lastInsertRowid;
 }
@@ -26,13 +27,14 @@ function getById(id) {
 
 function update(id, product) {
   return db.prepare(`
-    UPDATE products SET name = ?, description = ?, category_id = ?, image_path = ?
+    UPDATE products SET name = ?, description = ?, category_id = ?, image_path = ?, unit = COALESCE(?, unit)
     WHERE id = ?
   `).run(
     product.name,
     product.description || null,
     product.categoryId || null,
     product.imagePath || null,
+    product.unit || null,
     id
   );
 }
@@ -53,7 +55,7 @@ function getAllActiveWithCategory() {
   if (!activeWithCategoryStmt) {
     activeWithCategoryStmt = db.prepare(`
       SELECT
-        p.id, p.name, p.description, p.category_id, p.image_path, p.is_service, p.sold_by_weight, p.kind, p.created_at,
+        p.id, p.name, p.description, p.category_id, p.image_path, p.is_service, p.sold_by_weight, p.kind, p.unit, p.created_at,
         c.name AS category_name
       FROM products p
       LEFT JOIN categories c ON c.id = p.category_id

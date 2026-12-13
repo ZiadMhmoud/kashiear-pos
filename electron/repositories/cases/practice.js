@@ -319,7 +319,8 @@ const SOURCES = [
   { label: 'الماليات', sql: "SELECT f.case_id, COALESCE(f.description, '') || ' ' || COALESCE(f.receipt_number, '') AS a FROM case_financials f" },
   { label: 'ساعات العمل', sql: 'SELECT l.case_id, l.activity_description AS a FROM lawyer_time_logs l' },
   // a client's calls and notes belong to every file of that client
-  { label: 'تواصل مع الموكل', sql: "SELECT c.id AS case_id, i.subject || ' ' || COALESCE(i.details, '') AS a FROM legal_client_interactions i JOIN legal_cases c ON c.client_id = i.customer_id" },
+  { label: 'تواصل مع الموكل', sql: "SELECT c.id AS case_id, i.subject AS a FROM legal_client_interactions i JOIN legal_cases c ON c.client_id = i.customer_id", sealed: true },
+  { label: 'تواصل مع الموكل', sql: "SELECT c.id AS case_id, COALESCE(i.details, '') AS a FROM legal_client_interactions i JOIN legal_cases c ON c.client_id = i.customer_id", sealed: true },
 ];
 
 const visibleClause = (visibleTo) => (visibleTo

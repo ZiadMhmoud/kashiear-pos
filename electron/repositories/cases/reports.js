@@ -385,7 +385,7 @@ function getLegalClientsOverview(targetDate, visibleTo = null) {
     JOIN customers c ON c.id = i.customer_id
     WHERE date(i.follow_up_date) = date(?) AND c.is_active = 1
     ORDER BY i.id ASC
-  `).all(targetDate);
+  `).all(targetDate).map((row) => openFields(row, ['subject']));
 
   return { date: targetDate, clients, followUps };
 }
