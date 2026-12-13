@@ -4,6 +4,11 @@ const { transactionOf } = require('../../database/transaction');
 const { createTask } = require('./tasks');
 const { createFinancial } = require('./financials');
 const legalClientInteractionsRepo = require('../legalClientInteractions.repository');
+const { sealField, openFields } = require('../../security/fieldCrypto');
+
+// What happened in court is sealed in the table, plain in what the repository returns.
+const SECRET_COLUMNS = ['decision', 'notes'];
+const openSession = (row) => openFields(row, SECRET_COLUMNS);
 
 function getSessionsByCaseId(caseId) {
   return db.prepare(`
@@ -14,7 +19,7 @@ function getSessionsByCaseId(caseId) {
     LEFT JOIN users u ON s.assigned_lawyer_id = u.id
     WHERE s.case_id = ?
     ORDER BY s.session_date DESC
-  `).all(caseId);
+  `).all(caseId).map(openSession);
 }
 
 function getAllUpcomingSessions(filters = {}) {
@@ -63,11 +68,11 @@ function getAllUpcomingSessions(filters = {}) {
 
   query += ` ORDER BY s.session_date ASC`;
 
-  return db.prepare(query).all(...params);
+  return db.prepare(query).all(...params).map(openSession);
 }
 
 function getSessionById(id) {
-  return db.prepare(`
+  return openSession(db.prepare(`
     SELECT 
       s.*,
       c.case_number,
@@ -83,7 +88,7 @@ function getSessionById(id) {
     LEFT JOIN customers cust ON c.client_id = cust.id
     LEFT JOIN users u ON s.assigned_lawyer_id = u.id
     WHERE s.id = ?
-  `).get(id);
+  `).get(id));
 }
 
 function createSession(data) {
@@ -100,10 +105,10 @@ function createSession(data) {
     data.court_room || null,
     data.assigned_lawyer_id || null,
     data.session_reason || null,
-    data.decision || null,
+    sealField(data.decision || null),
     data.next_session_date || null,
     data.status || 'scheduled',
-    data.notes || null
+    sealField(data.notes || null)
   );
 
   // تحديث وقت تعديل القضية وحالتها
@@ -138,7 +143,7 @@ function updateSession(id, data) {
     }
     assignments.push('updated_at = CURRENT_TIMESTAMP');
     db.prepare(`UPDATE court_sessions SET ${assignments.join(', ')} WHERE id = ?`)
-      .run(...entries.map(([key]) => data[key]), id);
+      .run(...entries.map(([key]) => (SECRET_COLUMNS.includes(key) ? sealField(data[key]) : data[key])), id);
   }
 
   const session = getSessionById(id);
@@ -177,7 +182,7 @@ function getDueCourtSessionReminders(hoursAhead = 48) {
       AND COALESCE(s.assigned_lawyer_id, c.assigned_lawyer_id) IS NOT NULL
       AND datetime(s.session_date) >= datetime('now', 'localtime')
       AND datetime(s.session_date) <= datetime('now', 'localtime', '+' || ? || ' hours')
-  `).all(hoursAhead);
+  `).all(hoursAhead).map(openSession);
 }
 
 function markSessionReminderSent(sessionId) {

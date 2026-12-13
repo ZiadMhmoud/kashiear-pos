@@ -3,7 +3,7 @@ const { db } = require('../../database/db');
 const { getAllUpcomingSessions } = require('./sessions');
 const { getUpcomingDeadlines } = require('./tasks');
 const { localIso } = require('../../utils/localDate');
-const { openField, openCustomer } = require('../../security/fieldCrypto');
+const { openField, openFields, openCustomer } = require('../../security/fieldCrypto');
 const { visibleSql } = require('./cases');
 
 function getDailyDocket(targetDate = null) {
@@ -25,7 +25,7 @@ function getDailyDocket(targetDate = null) {
     LEFT JOIN users u ON s.assigned_lawyer_id = u.id
     WHERE date(s.session_date) = date(?)
     ORDER BY c.court_name ASC, s.session_date ASC
-  `).all(d);
+  `).all(d).map((row) => openFields(row, ['decision', 'notes']));
 }
 
 function getLawFirmDashboard(targetDate, nextWeekEndDate, visibleTo = null) {

@@ -38,6 +38,24 @@ describe('legal field encryption', () => {
     expect(isSealed(db.prepare('SELECT notes FROM legal_cases WHERE id = ?').get(created.id).notes)).toBe(true);
   });
 
+  it('court session decision and notes are sealed on disk, plain when read, and still searchable', () => {
+    const caseId = db.prepare('SELECT id FROM legal_cases').get().id;
+    const session = casesRepo.createSession({ case_id: caseId, session_date: '2030-01-01T10:00', decision: 'secret ruling', notes: 'secret remark' });
+    const raw = db.prepare('SELECT decision, notes FROM court_sessions WHERE id = ?').get(session.id);
+    expect(isSealed(raw.decision)).toBe(true);
+    expect(isSealed(raw.notes)).toBe(true);
+    expect(session.decision).toBe('secret ruling');
+    expect(casesRepo.getSessionsByCaseId(caseId)[0].notes).toBe('secret remark');
+    expect(casesRepo.updateSession(session.id, { decision: 'new ruling' }).decision).toBe('new ruling');
+    expect(isSealed(db.prepare('SELECT decision FROM court_sessions WHERE id = ?').get(session.id).decision)).toBe(true);
+    expect(casesRepo.getAllCases({ search: 'remark' }).map((c) => c.id)).toContain(caseId);
+
+    db.prepare("UPDATE court_sessions SET decision = 'old plain', notes = 'old plain note'").run();
+    expect(sealExistingLegalFields()).toBeGreaterThanOrEqual(1);
+    expect(isSealed(db.prepare('SELECT notes FROM court_sessions').get().notes)).toBe(true);
+    expect(casesRepo.getSessionById(session.id).decision).toBe('old plain');
+  });
+
   it('client POA number is sealed and read back plain', () => {
     const mandate = customersRepo.createPowerOfAttorney({ customer_id: clientId, number: '777', issued_at: '2026-01-01', scope: 'all' });
     expect(mandate.number).toBe('777');

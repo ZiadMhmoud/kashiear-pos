@@ -1,5 +1,8 @@
 // Case tasks and their reminders.
 const { db } = require('../../database/db');
+const { openFields } = require('../../security/fieldCrypto');
+
+const openTask = (row) => openFields(row, ['session_decision']); // the session's decision is sealed in its table
 
 function getTasksByCaseId(caseId) {
   return db.prepare(`
@@ -14,11 +17,11 @@ function getTasksByCaseId(caseId) {
     ORDER BY
       CASE t.status WHEN 'pending' THEN 0 WHEN 'in_progress' THEN 1 ELSE 2 END,
       t.due_at ASC, t.id DESC
-  `).all(caseId);
+  `).all(caseId).map(openTask);
 }
 
 function getTaskById(id) {
-  return db.prepare(`
+  return openTask(db.prepare(`
     SELECT t.*,
       COALESCE(assigned.full_name, assigned.username) AS assigned_lawyer_name,
       s.session_date,
@@ -30,7 +33,7 @@ function getTaskById(id) {
     LEFT JOIN users assigned ON assigned.id = t.assigned_lawyer_id
     LEFT JOIN court_sessions s ON s.id = t.session_id
     WHERE t.id = ?
-  `).get(id);
+  `).get(id));
 }
 
 function createTask(data) {
