@@ -1,3 +1,4 @@
+/* global __APP_VERSION__ -- injected by vite/vitest `define` from package.json */
 import { getSectorSvgIcon } from '../icons/SectorIcons.jsx';
 import LineIcon from '../icons/LineIcons.jsx';
 import LanSyncBadge from '../LanSyncBadge.jsx';
