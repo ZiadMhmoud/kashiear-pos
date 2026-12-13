@@ -548,6 +548,7 @@ app.whenReady().then(async () => {
   // الفاتورة الإلكترونية: ترسل المعلّق وتحدّث حالة المرسل. لا تعمل شيئًا قبل التفعيل.
   startSafeInterval('DeliveryInbox', () => require('./services/delivery.service').pollInbox(), 20_000);
   startSafeInterval('ReservationReminders', () => require('./services/reservations.service').checkDueReminders(), 60_000);
+  startSafeInterval('LocalQueue', () => require('./services/localQueue.service').getLocalQueue().processDue(), 10_000);
   startSafeInterval('WebhookRetries', () => require('./services/webhooks.service').retryPending(), 60_000);
   startSafeInterval('EInvoiceSubmission', () => require('./services/einvoice').flush(), 5 * 60_000);
   require('./services/tracking.service').start();

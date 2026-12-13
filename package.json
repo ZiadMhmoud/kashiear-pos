@@ -1,6 +1,6 @@
 {
   "name": "foxcloud",
-  "version": "1.0.7",
+  "version": "1.0.8",
   "description": "نظام ERP متكامل متعدد القطاعات: نقاط البيع والمخزون والمشتريات وCRM والموارد البشرية والتقارير",
   "main": "electron-entry.js",
   "scripts": {

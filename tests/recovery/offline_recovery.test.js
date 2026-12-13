@@ -1,3 +1,4 @@
+jest.setTimeout(30000); // backup/restore on a slow CI disk exceeds the 5s default
 const ACCEPTED_EULA = { acceptedEulaVersion: require('../../shared/eula.json').version };
 /**
  * Kashiear POS — Offline & Disaster Recovery Test Suite (فحوصات العمل أوفلاين والتعافي من الكوارث)

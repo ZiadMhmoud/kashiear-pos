@@ -42,6 +42,31 @@ describe('receiving orders', () => {
     expect(saved.items.map((i) => i.variant_id)).toEqual([burgerVariant, burgerVariant, null]);
   });
 
+  test('keeps the line prices, the delivery fee and how the order is paid', () => {
+    const { id } = delivery.receive(order({
+      delivery_fee: 20, payment_method: 'Online',
+      items: [{ sku: 'DLV-BURGER', name: 'برجر', quantity: 2, price: 65 }],
+    }));
+    const saved = delivery.getOrders('new').find((o) => o.id === id);
+    expect(saved.items[0].price).toBe(65);
+    expect(saved.delivery_fee).toBe(20);
+    expect(saved.payment_method).toBe('online');
+  });
+
+  test('refuses a negative price or fee and an unknown payment method', () => {
+    expect(() => delivery.receive(order({ items: [{ name: 'برجر', quantity: 1, price: -5 }] }))).toThrow(/سعر صنف/);
+    expect(() => delivery.receive(order({ delivery_fee: -1 }))).toThrow(/رسوم التوصيل/);
+    expect(() => delivery.receive(order({ payment_method: 'bitcoin' }))).toThrow(/طريقة الدفع/);
+  });
+
+  test('a money field left out stays empty instead of becoming zero', () => {
+    const { id } = delivery.receive(order());
+    const saved = delivery.getOrders('new').find((o) => o.id === id);
+    expect(saved.items[0].price).toBeNull();
+    expect(saved.delivery_fee).toBeNull();
+    expect(saved.payment_method).toBeNull();
+  });
+
   test('the same order again is ignored, so a re-delivery never doubles it', () => {
     delivery.receive(order());
     expect(delivery.receive(order())).toMatchObject({ created: false });

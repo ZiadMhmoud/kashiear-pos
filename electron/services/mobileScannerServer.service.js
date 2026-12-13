@@ -19,7 +19,7 @@ const PARSED_ENV_PORT = ENV_PORT !== undefined && ENV_PORT !== '' ? Number(ENV_P
 const DEFAULT_PORT = Number.isInteger(PARSED_ENV_PORT) && PARSED_ENV_PORT >= 0 && PARSED_ENV_PORT <= 65535
   ? PARSED_ENV_PORT
   : 4495;
-const ROUTE_PATTERN = /^\/s\/([A-Za-z0-9_-]{16,64})(?:\/(zxing\.min\.js|scanner\.js|scan|ws))?\/?$/;
+const ROUTE_PATTERN = /^\/s\/([A-Za-z0-9_-]{16,64})(?:\/(zxing\.min\.js|scanner\.js|scan|ping|ws))?\/?$/;
 const MAX_SCAN_BODY_BYTES = 2048;
 const MAX_WS_CLIENTS = 5;
 const MAX_RECENT_SCANS = 15;
@@ -27,7 +27,19 @@ const SCAN_RATE_MAX = 120;
 const SCAN_RATE_WINDOW_MS = 60_000;
 const LOOPBACK_ADDRS = new Set(['127.0.0.1', '::1', '::ffff:127.0.0.1']);
 
-const PAGE_CSP = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss: https:; img-src 'self' data: blob:; frame-ancestors 'none'";
+// helmet needs an options object here; a plain string is silently ignored and its defaults apply.
+const PAGE_CSP = {
+  useDefaults: false,
+  directives: {
+    'default-src': ["'self'"],
+    'script-src': ["'self'"],
+    'style-src': ["'self'", "'unsafe-inline'"],
+    'connect-src': ["'self'", 'wss:', 'https:'],
+    'img-src': ["'self'", 'data:', 'blob:'],
+    'media-src': ["'self'", 'blob:'],
+    'frame-ancestors': ["'none'"],
+  },
+};
 const SECURITY_PAGE_HEADERS = captureHelmetHeaders({ isHttps: true, contentSecurityPolicy: PAGE_CSP });
 const SECURITY_JSON_HEADERS = captureHelmetHeaders({ isHttps: true });
 
@@ -56,6 +68,8 @@ let sessionToken = null;
 let zxingBundleCache = null;
 
 const connectedClients = new Map(); // socket -> device metadata
+const httpClients = new Map(); // ip -> metadata, for phones whose WebSocket is blocked (iOS + self-signed cert)
+const HTTP_CLIENT_TTL_MS = 15_000;
 const recentScans = [];
 const scanListeners = new Set();
 const statusListeners = new Set();
@@ -285,6 +299,27 @@ async function handleHttpRequest(req, res) {
     return;
   }
 
+  if (subRoute === 'ping' && method === 'POST') {
+    if (!isSameOriginPost(req)) {
+      res.writeHead(403, JSON_HEADERS);
+      res.end(JSON.stringify({ error: 'مصدر الطلب غير مصرح به' }));
+      return;
+    }
+    const prev = httpClients.get(clientIp);
+    httpClients.set(clientIp, {
+      deviceId: `http-${clientIp}`,
+      ip: clientIp,
+      deviceName: summarizeUserAgent(req.headers['user-agent']),
+      connectedAt: prev?.connectedAt || Date.now(),
+      lastSeen: Date.now(),
+      transport: 'http',
+    });
+    if (!prev) emitStatusChange();
+    res.writeHead(200, JSON_HEADERS);
+    res.end(JSON.stringify({ ok: true }));
+    return;
+  }
+
   if (subRoute === 'scan' && method === 'POST') {
     if (!isSameOriginPost(req)) {
       res.writeHead(403, JSON_HEADERS);
@@ -415,9 +450,22 @@ function handleWebSocketConnection(socket, req) {
   socket.on('error', cleanup);
 }
 
+function pruneHttpClients() {
+  let removed = false;
+  const cutoff = Date.now() - HTTP_CLIENT_TTL_MS;
+  for (const [ip, info] of httpClients) {
+    if (info.lastSeen < cutoff) {
+      httpClients.delete(ip);
+      removed = true;
+    }
+  }
+  return removed;
+}
+
 function startHeartbeat() {
   stopHeartbeat();
   heartbeatTimer = setInterval(() => {
+    if (pruneHttpClients()) emitStatusChange();
     for (const socket of [...connectedClients.keys()]) {
       if (socket.isAlive === false) {
         connectedClients.delete(socket);
@@ -544,6 +592,7 @@ async function ensureStarted() {
 }
 
 function buildStatusSnapshot(preferredIp = null) {
+  pruneHttpClients();
   const token = sessionToken;
   const ips = getCandidateLanIps();
   const primaryIp = (preferredIp && ips.some((i) => i.address === preferredIp))
@@ -564,8 +613,8 @@ function buildStatusSnapshot(preferredIp = null) {
     })),
     url,
     localhostUrl,
-    connectedCount: connectedClients.size,
-    connectedDevices: [...connectedClients.values()],
+    connectedCount: connectedClients.size + httpClients.size,
+    connectedDevices: [...connectedClients.values(), ...httpClients.values()],
     recentScans: [...recentScans],
   };
 }
@@ -596,6 +645,7 @@ function disconnectAllClients(closeCode = 4001) {
     }
   }
   connectedClients.clear();
+  httpClients.clear();
 }
 
 async function resetSessionToken(preferredIp = null) {

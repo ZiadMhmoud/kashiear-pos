@@ -23,16 +23,24 @@ function normalize(raw, defaultSource) {
   const source = text(data.source || defaultSource, 30).toLowerCase();
   if (!source) throw new Error('مصدر الطلب مطلوب');
   if (!Array.isArray(data.items) || data.items.length === 0 || data.items.length > MAX_ITEMS) throw new Error('أصناف الطلب غير صالحة');
+  const money = (v, label) => {
+    if (v == null || v === '') return null;
+    const n = Number(v);
+    if (!Number.isFinite(n) || n < 0) throw new Error(label);
+    return n;
+  };
   const items = data.items.map((item) => {
     const quantity = Number(item?.quantity);
     const name = text(item?.name, 120);
     if (!name || !Number.isInteger(quantity) || quantity < 1 || quantity > 1000) throw new Error('صنف في الطلب غير صالح');
-    return { name, sku: text(item?.sku, 60) || null, quantity };
+    return { name, sku: text(item?.sku, 60) || null, quantity, price: money(item?.price, 'سعر صنف في الطلب غير صالح') };
   });
-  const total = data.total == null || data.total === '' ? null : Number(data.total);
-  if (total !== null && (!Number.isFinite(total) || total < 0)) throw new Error('إجمالي الطلب غير صالح');
+  const total = money(data.total, 'إجمالي الطلب غير صالح');
+  const deliveryFee = money(data.delivery_fee ?? data.deliveryFee, 'رسوم التوصيل غير صالحة');
+  const payment = text(data.payment_method ?? data.payment, 20).toLowerCase();
+  if (payment && payment !== 'cash' && payment !== 'online') throw new Error('طريقة الدفع غير صالحة');
   return {
-    source, externalId, items, total,
+    source, externalId, items, total, deliveryFee, payment: payment || null,
     name: text(data.customer?.name, 80), phone: text(data.customer?.phone, 20), address: text(data.customer?.address, 200), notes: text(data.notes, 200),
   };
 }
@@ -49,8 +57,8 @@ function matchVariant(item) {
 function receive(raw, defaultSource = 'manual') {
   const o = normalize(raw, defaultSource);
   const items = o.items.map((item) => ({ ...item, variant_id: matchVariant(item) }));
-  const info = db.prepare(`INSERT OR IGNORE INTO delivery_orders (source, external_id, customer_name, phone, address, notes, items_json, app_total)
-    VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(o.source, o.externalId, o.name || null, o.phone || null, o.address || null, o.notes || null, JSON.stringify(items), o.total);
+  const info = db.prepare(`INSERT OR IGNORE INTO delivery_orders (source, external_id, customer_name, phone, address, notes, items_json, app_total, delivery_fee, payment_method)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(o.source, o.externalId, o.name || null, o.phone || null, o.address || null, o.notes || null, JSON.stringify(items), o.total, o.deliveryFee, o.payment);
   const row = db.prepare('SELECT id FROM delivery_orders WHERE source = ? AND external_id = ?').get(o.source, o.externalId);
   const created = info.changes === 1;
   if (created) {

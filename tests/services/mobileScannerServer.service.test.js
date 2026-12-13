@@ -182,4 +182,21 @@ describe('mobileScannerServer.service', () => {
 
     expect(status).toBe(403);
   });
+
+  it('serves the page CSP (connect-src wss, no upgrade-insecure-requests) and counts HTTP-only phones via /ping', async () => {
+    const session = await mobileScannerServer.getSessionWithQr();
+    const page = await httpsRequest(session.localhostUrl);
+    const csp = page.headers['content-security-policy'];
+    expect(csp).toContain("connect-src 'self' wss: https:");
+    expect(csp).not.toContain('upgrade-insecure-requests');
+
+    const origin = `https://localhost:${session.port}`;
+    const ping = await httpsRequest(`${session.localhostUrl}/ping`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', Origin: origin, Host: `localhost:${session.port}` },
+      body: '{}',
+    });
+    expect(ping.status).toBe(200);
+    expect(mobileScannerServer.buildStatusSnapshot().connectedCount).toBeGreaterThanOrEqual(1);
+  });
 });

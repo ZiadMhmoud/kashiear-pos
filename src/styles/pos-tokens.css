@@ -40,7 +40,9 @@
 .crm-modal-backdrop,
 .crm-drawer-overlay,
 .legal-ds,
-.rec-page {
+.rec-page,
+.dlv,
+.wh-page {
   /* ---- Palette (internal to this file) --------------------------------- */
   --ds-slate-0:   #FFFFFF;
   --ds-slate-50:  #F8FAFC;
@@ -171,7 +173,9 @@
 [data-density="compact"] .prd-page,
 [data-density="compact"] .roles-page,
 [data-density="compact"] .prf-page,
-[data-density="compact"] .prf-overlay {
+[data-density="compact"] .prf-overlay,
+[data-density="compact"] .dlv,
+[data-density="compact"] .wh-page {
   --touch-min: 36px;
   --control-px: var(--space-3);
 }
@@ -186,7 +190,9 @@
 [data-theme="dark"] .prf-page,
 [data-theme="dark"] .prf-overlay,
 [data-theme="dark"] .crm-ds,
-[data-theme="dark"] .rec-page {
+[data-theme="dark"] .rec-page,
+[data-theme="dark"] .dlv,
+[data-theme="dark"] .wh-page {
   --color-bg:            var(--ds-slate-900);
   --color-surface:       var(--ds-slate-800);
   --color-surface-muted: var(--ds-slate-700);
@@ -205,7 +211,7 @@
 }
 
 @media (prefers-reduced-motion: reduce) {
-  .pos-page-wrapper, .inv-page, .rep-page, .err-screen, .kds-page, .prd-page, .roles-page, .prf-page, .prf-overlay, .crm-ds, .crm-modal-backdrop, .crm-drawer-overlay, .rec-page { --duration-fast: 0ms; --duration-base: 0ms; }
+  .pos-page-wrapper, .inv-page, .rep-page, .err-screen, .kds-page, .prd-page, .roles-page, .prf-page, .prf-overlay, .crm-ds, .crm-modal-backdrop, .crm-drawer-overlay, .rec-page, .dlv, .wh-page { --duration-fast: 0ms; --duration-base: 0ms; }
 }
 
 /* --------------------------------------------------------------------------
@@ -213,7 +219,9 @@
    cards. Red (--color-danger) is only for "act now": urgent badge, the one
    urgent action, the biggest risks in a chart. Everything else stays peach.
    -------------------------------------------------------------------------- */
-.rec-page {
+.rec-page,
+.dlv,
+.wh-page {
   --ds-peach-0:   #FFFFFF;
   --ds-peach-50:  #FFFAF5;
   --ds-peach-100: #FFF1E4;
@@ -245,7 +253,9 @@
   --rec-segment-shadow: 0 3px 10px rgb(138 106 82 / 0.18);
 }
 
-[data-theme="dark"] .rec-page {
+[data-theme="dark"] .rec-page,
+[data-theme="dark"] .dlv,
+[data-theme="dark"] .wh-page {
   --rec-glass:        rgb(30 41 59 / 0.72);
   --rec-glass-border: rgb(255 255 255 / 0.08);
   --rec-shadow: 0 10px 32px rgb(0 0 0 / 0.35);

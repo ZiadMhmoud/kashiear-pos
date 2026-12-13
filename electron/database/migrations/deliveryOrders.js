@@ -20,6 +20,9 @@ function ensureDeliveryOrders(dbInstance) {
     );
     CREATE INDEX IF NOT EXISTS idx_delivery_orders_status ON delivery_orders(status, id);
   `);
+  const columns = new Set(dbInstance.prepare('PRAGMA table_info(delivery_orders)').all().map((c) => c.name));
+  if (!columns.has('delivery_fee')) dbInstance.exec('ALTER TABLE delivery_orders ADD COLUMN delivery_fee REAL');
+  if (!columns.has('payment_method')) dbInstance.exec('ALTER TABLE delivery_orders ADD COLUMN payment_method TEXT');
 }
 
 module.exports = { ensureDeliveryOrders };

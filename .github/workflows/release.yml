@@ -25,7 +25,7 @@ jobs:
         run: |
           v=$(node -p "require('./package.json').version")
           [ "v$v" = "${GITHUB_REF_NAME}" ] || { echo "Tag ${GITHUB_REF_NAME} != package.json v$v"; exit 1; }
-      - run: pnpm exec jest --runInBand --forceExit
+      - run: pnpm exec jest --runInBand --forceExit --reporters=default --reporters=github-actions
       - run: pnpm exec vitest run
 
   release-windows:

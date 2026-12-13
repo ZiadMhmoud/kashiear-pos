@@ -316,6 +316,17 @@ const CLIENT_SCRIPT = String.raw`
     };
   }
 
+  // Fallback for browsers that refuse wss:// on a self-signed cert (iOS Safari): plain HTTPS heartbeat.
+  function httpPing() {
+    if (ws && ws.readyState === WebSocket.OPEN) return;
+    fetch(basePath + '/ping', { method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}' })
+      .then(function (r) {
+        if (r.ok) setConnectionState('ok', 'متصل بالكاشير');
+        else if (r.status === 404) setConnectionState('err', 'رمز منتهي');
+      })
+      .catch(function () { setConnectionState('err', 'تعذر الوصول للكاشير'); });
+  }
+
   function scheduleReconnect() {
     if (wsReconnectTimer) return;
     wsReconnectTimer = window.setTimeout(function () {
@@ -602,6 +613,8 @@ const CLIENT_SCRIPT = String.raw`
 
   window.addEventListener('pagehide', stopCamera);
   connectWebSocket();
+  httpPing();
+  window.setInterval(httpPing, 5000);
 })();
 `;
 

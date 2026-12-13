@@ -1,21 +1,54 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import * as deliveryApi from '../api/delivery.js';
 import * as productsApi from '../api/products.js';
+import LineIcon from '../components/icons/LineIcons.jsx';
 import MacSheet from '../components/workshop/MacSheet.jsx';
 import '../styles/delivery-inbox.css';
 
 const TABS = [
-  ['new', 'جديد'],
-  ['accepted', 'مقبول'],
-  ['rejected', 'مرفوض'],
+  ['new', 'جديد', 'محتاج ردّك'],
+  ['accepted', 'مقبول', 'بيتجهّز أو في الطريق'],
+  ['rejected', 'مرفوض', 'اترفض أو اتلغى'],
 ];
-const SOURCE_LABEL = { talabat: 'طلبات', elmenus: 'إلمنيو', manual: 'يدوي' };
+const EMPTY = {
+  new: ['مفيش طلبات جديدة دلوقتي', 'أول ما يوصل طلب من المتجر أو البوت هيظهر هنا، وتقدر تقبله أو ترفضه بضغطة.'],
+  accepted: ['مفيش طلبات مقبولة', 'الطلبات اللي تقبلها هتفضل هنا لحد ما تخلص وتتسلّم.'],
+  rejected: ['مفيش طلبات مرفوضة', 'أي طلب ترفضه هيتسجّل هنا بسببه.'],
+};
+// Label + chip tone per source, so a WhatsApp order reads differently from a web one.
+const SOURCES = {
+  whatsapp: ['واتساب', 'ok'],
+  website: ['الموقع', 'brand'],
+  phone: ['تليفون', 'mute'],
+  talabat: ['طلبات', 'brand'],
+  elmenus: ['إلمنيو', 'brand'],
+  manual: ['يدوي', 'mute'],
+};
+const PAYMENTS = { cash: ['كاش عند الاستلام', 'mute'], online: ['مدفوع أونلاين', 'ok'] };
+const UNITS = [[60, 'دقيقة', 'دقيقتين', 'دقايق'], [24, 'ساعة', 'ساعتين', 'ساعات'], [Infinity, 'يوم', 'يومين', 'أيام']];
 const REFRESH_MS = 15_000;
+
+/** "من 6 دقايق" for a timestamp. SQLite hands us "YYYY-MM-DD HH:MM:SS" in UTC with no zone marker. */
+export function timeAgo(value, now = Date.now()) {
+  if (!value) return '';
+  const raw = String(value);
+  const ms = Date.parse(/(Z|[+-]\d\d:?\d\d)$/.test(raw) ? raw : `${raw.replace(' ', 'T')}Z`);
+  if (!Number.isFinite(ms)) return '';
+  let n = Math.floor((now - ms) / 60_000);
+  if (n < 1) return 'دلوقتي';
+  for (const [step, one, two, few] of UNITS) {
+    if (n < step) return n === 1 ? `من ${one}` : n === 2 ? `من ${two}` : `من ${n} ${n <= 10 ? few : one}`;
+    n = Math.floor(n / step);
+  }
+  return '';
+}
+
+const money = (n) => `${Number(n).toLocaleString('en-US', { maximumFractionDigits: 2 })} ج.م`;
 
 export default function DeliveryInboxPage() {
   const [status, setStatus] = useState('new');
   const [orders, setOrders] = useState([]);
-  const [newCount, setNewCount] = useState(0);
+  const [counts, setCounts] = useState({ new: 0, accepted: 0, rejected: 0 });
   const [variants, setVariants] = useState([]);
   const [deciding, setDeciding] = useState(null); // order being accepted
   const [mappings, setMappings] = useState({});
@@ -26,16 +59,17 @@ export default function DeliveryInboxPage() {
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
   const seenNew = useRef(null);
+  const newCount = counts.new;
 
   const load = useCallback(async () => {
     try {
-      const list = await deliveryApi.getDeliveryOrders(status);
-      setOrders(Array.isArray(list) ? list : []);
-      const fresh = await deliveryApi.getDeliveryOrders('new');
-      const count = Array.isArray(fresh) ? fresh.length : 0;
+      const lists = await Promise.all(TABS.map(([key]) => deliveryApi.getDeliveryOrders(key)));
+      const byKey = Object.fromEntries(TABS.map(([key], i) => [key, Array.isArray(lists[i]) ? lists[i] : []]));
+      setOrders(byKey[status]);
+      const count = byKey.new.length;
       if (seenNew.current !== null && count > seenNew.current) beep();
       seenNew.current = count;
-      setNewCount(count);
+      setCounts({ new: count, accepted: byKey.accepted.length, rejected: byKey.rejected.length });
       setError('');
     } catch (err) { setError(err.message || 'تعذر تحميل الطلبات'); }
   }, [status]);
@@ -88,62 +122,96 @@ export default function DeliveryInboxPage() {
   return (
     <div className="dlv" dir="rtl">
       <header className="dlv-head">
-        <div>
-          <h1>طلبات التوصيل</h1>
-          <p>{newCount > 0 ? `${newCount} طلب جديد في الانتظار` : 'مفيش طلبات جديدة'}</p>
+        <div className="dlv-titles">
+          <h1>طلبات التوصيل <span className="dlv-live"><i aria-hidden="true" />الاستقبال شغّال</span></h1>
+          <p>{newCount > 0 ? `عندك ${newCount} طلب جديد مستني ردّك` : 'مفيش طلبات جديدة مستنية ردّك'}</p>
         </div>
-        <button type="button" className="dlv-btn" onClick={showInbox}>عنوان الاستقبال</button>
+        <button type="button" className="dlv-btn" onClick={showInbox}>عنوان الاستقبال <LineIcon name="link" size={17} /></button>
       </header>
 
-      {inboxUrl && (
-        <p className="dlv-inbox">عنوان استقبال الطلبات: <bdi dir="ltr">{inboxUrl}</bdi></p>
-      )}
+      {inboxUrl && <p className="dlv-inbox">عنوان استقبال الطلبات: <bdi dir="ltr">{inboxUrl}</bdi></p>}
       {error && <p className="dlv-error" role="alert">{error}</p>}
 
       <div className="dlv-tabs" role="tablist" aria-label="حالة الطلب">
-        {TABS.map(([key, label]) => (
+        {TABS.map(([key, label, hint]) => (
           <button key={key} type="button" role="tab" aria-selected={status === key} className={`dlv-tab${status === key ? ' is-on' : ''}`} onClick={() => setStatus(key)}>
-            {label}{key === 'new' && newCount > 0 ? <span className="dlv-count">{newCount}</span> : null}
+            <span className="dlv-tab-text"><b>{label}</b><small>{hint}</small></span>
+            <span className="dlv-count">{counts[key]}</span>
           </button>
         ))}
       </div>
 
       {orders.length === 0 ? (
-        <p className="dlv-empty">مفيش طلبات هنا.</p>
+        <div className="dlv-empty">
+          <span className="dlv-empty-icon"><LineIcon name="moped" size={38} strokeWidth={1.8} /></span>
+          <strong>{EMPTY[status][0]}</strong>
+          <p>{EMPTY[status][1]}</p>
+          {status === 'new' && <button type="button" className="dlv-btn is-brand" onClick={showInbox}>اعرض عنوان الاستقبال</button>}
+        </div>
       ) : (
         <ul className="dlv-list">
-          {orders.map((order) => (
-            <li key={order.id} className="dlv-card">
-              <div className="dlv-top">
-                <b>{SOURCE_LABEL[order.source] || order.source} #{order.external_id}</b>
-                {order.app_total != null && <span className="dlv-total">{order.app_total} ج.م</span>}
-              </div>
-              <div className="dlv-meta">
-                {order.customer_name || 'بدون اسم'}{order.phone ? <> · <bdi dir="ltr">{order.phone}</bdi></> : null}
-                {order.address ? <> · {order.address}</> : <> · <em>العنوان ناقص</em></>}
-              </div>
-              <ul className="dlv-items">
-                {order.items.map((item, i) => (
-                  <li key={i} className={item.variant_id ? '' : 'is-unmatched'}>
-                    {item.quantity} × {item.name}{item.variant_id ? '' : ' (غير مربوط بالمنيو)'}
-                  </li>
-                ))}
-              </ul>
-              {order.notes && <small className="dlv-notes">{order.notes}</small>}
-              {order.status === 'rejected' && order.reject_reason && <small className="dlv-notes">سبب الرفض: {order.reject_reason}</small>}
-              {order.status === 'new' && (
-                <div className="dlv-actions">
-                  <button type="button" className="dlv-btn is-primary" disabled={busy} onClick={() => startAccept(order)}>قبول</button>
-                  <button type="button" className="dlv-btn is-danger" disabled={busy} onClick={() => setRejecting(order)}>رفض</button>
+          {orders.map((order) => {
+            const [sourceLabel, sourceTone] = SOURCES[order.source] || [order.source, 'mute'];
+            const [payLabel, payTone] = PAYMENTS[order.payment_method] || [];
+            return (
+              <li key={order.id} className="dlv-card">
+                <div className="dlv-top">
+                  <span className="dlv-id">
+                    <b>#{order.external_id}</b>
+                    <span className={`dlv-chip is-${sourceTone}`}>{sourceLabel}</span>
+                  </span>
+                  {order.received_at && <time className="dlv-time" dateTime={order.received_at}>{timeAgo(order.received_at)}</time>}
                 </div>
-              )}
-            </li>
-          ))}
+
+                <div className="dlv-body">
+                  <div className="dlv-who">
+                    <strong>{order.customer_name || 'بدون اسم'}</strong>
+                    {order.phone && <span><LineIcon name="phone" size={16} /><bdi dir="ltr">{order.phone}</bdi></span>}
+                    <span><LineIcon name="pin" size={16} />{order.address || <em>العنوان ناقص</em>}</span>
+                  </div>
+
+                  <ul className="dlv-items">
+                    {order.items.map((item, i) => (
+                      <li key={i} className={item.variant_id ? '' : 'is-unmatched'}>
+                        <span className="dlv-qty">{item.quantity}×</span>
+                        <span className="dlv-item-name">{item.name}{item.variant_id ? '' : ' (غير مربوط بالمنيو)'}</span>
+                        {item.price != null && <span className="dlv-price">{money(item.price * item.quantity)}</span>}
+                      </li>
+                    ))}
+                    {order.delivery_fee != null && (
+                      <li className="dlv-fee"><span className="dlv-item-name">رسوم التوصيل</span><span className="dlv-price">{money(order.delivery_fee)}</span></li>
+                    )}
+                    {order.app_total != null && (
+                      <li className="dlv-sum"><span className="dlv-item-name">الإجمالي</span><span className="dlv-total">{money(order.app_total)}</span></li>
+                    )}
+                  </ul>
+
+                  {(payLabel || order.notes || order.reject_reason) && (
+                    <div className="dlv-chips">
+                      {payLabel && <span className={`dlv-chip is-${payTone}`}>{payLabel}</span>}
+                      {order.notes && <span className="dlv-chip is-note">ملاحظة: {order.notes}</span>}
+                      {order.status === 'rejected' && order.reject_reason && <span className="dlv-chip is-bad">سبب الرفض: {order.reject_reason}</span>}
+                    </div>
+                  )}
+                </div>
+
+                {order.status === 'new' && (
+                  <div className="dlv-actions">
+                    <button type="button" className="dlv-btn is-dark" disabled={busy} onClick={() => startAccept(order)}>قبول الطلب <LineIcon name="check" size={18} /></button>
+                    <button type="button" className="dlv-btn is-danger" disabled={busy} onClick={() => setRejecting(order)}>رفض</button>
+                    {order.phone && (
+                      <a className="dlv-btn dlv-call" href={`tel:${order.phone}`} aria-label={`اتصل بـ ${order.customer_name || order.phone}`}><LineIcon name="phone" size={18} /></a>
+                    )}
+                  </div>
+                )}
+              </li>
+            );
+          })}
         </ul>
       )}
 
       {deciding && (
-        <MacSheet title="قبول الطلب" subtitle={`${SOURCE_LABEL[deciding.source] || deciding.source} #${deciding.external_id}`} onClose={() => setDeciding(null)}>
+        <MacSheet title="قبول الطلب" subtitle={`${(SOURCES[deciding.source] || [deciding.source])[0]} #${deciding.external_id}`} onClose={() => setDeciding(null)}>
           <form className="wk-form" onSubmit={confirmAccept}>
             <label className="wk-field"><span>اسم العميل</span><input maxLength={80} value={details.name} onChange={(e) => setDetails({ ...details, name: e.target.value })} /></label>
             <label className="wk-field"><span>الموبايل</span><input required dir="ltr" inputMode="tel" maxLength={20} value={details.phone} onChange={(e) => setDetails({ ...details, phone: e.target.value })} /></label>

@@ -20,5 +20,5 @@ jobs:
       # Fails on known high/critical vulnerabilities in shipped (non-dev) dependencies.
       - run: pnpm audit --prod --audit-level=high
       # Jest keeps open handles after the run, so it needs --forceExit.
-      - run: pnpm exec jest --runInBand --forceExit
+      - run: pnpm exec jest --runInBand --forceExit --reporters=default --reporters=github-actions
       - run: pnpm exec vitest run

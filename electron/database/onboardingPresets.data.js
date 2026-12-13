@@ -81,7 +81,7 @@ const RAW_SECTOR_PRESETS = [
       product: 'صنف / وجبة',
       unit: 'طلب',
     },
-    enabled_modules: ['pos', 'inventory', 'reports', 'settings', 'shifts', 'users'],
+    enabled_modules: ['pos', 'inventory', 'purchases', 'reports', 'settings', 'shifts', 'users'],
     default_units: ['طلب', 'كوب', 'وجبة'],
     starter_working_hours: {
       days: ['السبت', 'الأحد', 'الإثنين', 'الثلاثاء', 'الأربعاء', 'الخميس'],
