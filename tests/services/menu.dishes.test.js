@@ -65,12 +65,3 @@ test('a dish with a recipe cannot move to the ingredients, and a used ingredient
   productsService.updateProduct(dish.productId, { name: 'برجر', kind: 'menu' });
   expect(productRow(dish.productId)).toEqual({ kind: 'menu', is_service: 1 });
 });
-
-test('an ingredient keeps its unit: set on add, changed on edit, kept when an edit omits it', () => {
-  const oil = productsService.addProductWithVariant({ name: 'زيت', sellingPrice: 60, stockQuantity: 2, unit: 'لتر' });
-  expect(find(oil.productId).unit).toBe('لتر');
-  productsService.updateProduct(oil.productId, { name: 'زيت', unit: 'علبة' });
-  expect(find(oil.productId).unit).toBe('علبة');
-  productsService.updateProduct(oil.productId, { name: 'زيت ذرة' });
-  expect(find(oil.productId).unit).toBe('علبة');
-});

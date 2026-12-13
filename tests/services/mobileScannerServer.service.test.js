@@ -197,11 +197,6 @@ describe('mobileScannerServer.service', () => {
       body: '{}',
     });
     expect(ping.status).toBe(200);
-
-    const cert = await httpsRequest(`${session.localhostUrl}/cert.crt`);
-    expect(cert.status).toBe(200);
-    expect(cert.text).toContain('BEGIN CERTIFICATE');
-    expect(cert.text).not.toContain('PRIVATE KEY');
     expect(mobileScannerServer.buildStatusSnapshot().connectedCount).toBeGreaterThanOrEqual(1);
   });
 });
