@@ -88,7 +88,7 @@ describe('law practice rules', () => {
       const id = casesService.createCase(baseCase(ahmed, 'خصم رابع', '22 لسنة 2026')).id;
       const task = judged(id, '2030-05-26', 'summary'); // 15 days -> 2030-06-10
       expect(task.due_at).toBe('2030-06-10T23:59:00');
-      expect(task.description).toContain('2030-06-13');
+      expect(require('../../electron/security/fieldCrypto').openField(task.description)).toContain('2030-06-13'); // sealed in the table
     });
   });
 

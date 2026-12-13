@@ -70,6 +70,41 @@ describe('legal field encryption', () => {
     expect(interactions.getByCustomerId(clientId)[0].subject).toBe('old plain');
   });
 
+  it('case subject, task and expense descriptions and document notes are sealed, read back plain and searchable', () => {
+    const raw = (sql, id) => db.prepare(sql).get(id);
+    const created = casesRepo.createCase({ case_number: '2', court_name: 'court', client_id: clientId, opponent_name: 'o', subject: 'zzsubjectzz' });
+    expect(isSealed(raw('SELECT subject FROM legal_cases WHERE id = ?', created.id).subject)).toBe(true);
+    expect(created.subject).toBe('zzsubjectzz');
+    expect(casesRepo.updateCase(created.id, { subject: 'changed subject' }).subject).toBe('changed subject');
+
+    const task = casesRepo.createTask({ case_id: created.id, title: 'file memo', description: 'qqtaskqq', due_at: '2030-01-01T10:00' });
+    expect(isSealed(raw('SELECT description FROM legal_case_tasks WHERE id = ?', task.id).description)).toBe(true);
+    expect(task.description).toBe('qqtaskqq');
+
+    const money = casesRepo.createFinancial({ case_id: created.id, type: 'court_fee', amount: 50, description: 'wwexpenseww', paid_by_client: 0 });
+    expect(isSealed(raw('SELECT description FROM case_financials WHERE id = ?', money.id).description)).toBe(true);
+    expect(money.description).toBe('wwexpenseww');
+    expect(casesRepo.getFinancialsByCaseId(created.id).some((f) => f.description === 'wwexpenseww')).toBe(true);
+    expect(casesRepo.unbilledForCase(created.id).expenses[0].description).toBe('wwexpenseww');
+
+    const doc = casesRepo.createDocument({ case_id: created.id, title: 'memo', file_path: 'x.pdf', notes: 'eenoteee' });
+    expect(isSealed(raw('SELECT notes FROM case_documents WHERE id = ?', doc.id).notes)).toBe(true);
+    expect(casesRepo.getDocumentById(doc.id).notes).toBe('eenoteee');
+
+    for (const word of ['changed subject', 'qqtaskqq', 'wwexpenseww', 'eenoteee']) {
+      expect(casesRepo.getAllCases({ search: word }).map((c) => c.id)).toContain(created.id);
+    }
+
+    db.prepare("UPDATE legal_case_tasks SET description = 'old'").run();
+    db.prepare("UPDATE case_financials SET description = 'old'").run();
+    db.prepare("UPDATE case_documents SET notes = 'old'").run();
+    db.prepare("UPDATE legal_cases SET subject = 'old subject'").run();
+    expect(sealExistingLegalFields()).toBeGreaterThanOrEqual(4);
+    expect(isSealed(raw('SELECT notes FROM case_documents WHERE id = ?', doc.id).notes)).toBe(true);
+    expect(casesRepo.getCaseById(created.id).subject).toBe('old subject');
+    expect(casesRepo.getCaseById(created.id).documents[0].notes).toBe('old');
+  });
+
   it('client POA number is sealed and read back plain', () => {
     const mandate = customersRepo.createPowerOfAttorney({ customer_id: clientId, number: '777', issued_at: '2026-01-01', scope: 'all' });
     expect(mandate.number).toBe('777');

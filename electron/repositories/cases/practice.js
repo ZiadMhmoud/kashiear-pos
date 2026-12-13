@@ -1,7 +1,7 @@
 // Law-practice rules that sit across cases: conflict of interest, the client trust account, fee invoices and full search.
 const { db } = require('../../database/db');
 const { transactionOf } = require('../../database/transaction');
-const { openFields } = require('../../security/fieldCrypto');
+const { sealField, openField, openFields } = require('../../security/fieldCrypto');
 const { normalizeArabic, matchesAllWords, sameParty } = require('../../utils/arabicText');
 const { localIso } = require('../../utils/localDate');
 
@@ -71,7 +71,7 @@ function insertTrust({ customer_id, case_id = null, type, amount, description = 
   return db.prepare(`
     INSERT INTO client_trust_transactions (customer_id, case_id, type, amount, description, financial_id, invoice_id, user_id)
     VALUES (?, ?, ?, ?, ?, ?, ?, ?)
-  `).run(customer_id, case_id, type, money(amount), description, financial_id, invoice_id, user_id).lastInsertRowid;
+  `).run(customer_id, case_id, type, money(amount), sealField(description), financial_id, invoice_id, user_id).lastInsertRowid;
 }
 
 /** Client money is never spent beyond what the office holds for that client. */
@@ -120,7 +120,7 @@ function getTrustAccount(customerId) {
     WHERE t.customer_id = ?
     ORDER BY t.created_at DESC, t.id DESC
     LIMIT 300
-  `).all(customerId);
+  `).all(customerId).map((row) => openFields(row, ['description']));
   const totals = db.prepare(`
     SELECT type, COALESCE(SUM(amount), 0) AS total FROM client_trust_transactions WHERE customer_id = ? GROUP BY type
   `).all(customerId);
@@ -184,7 +184,7 @@ function unbilledForCase(caseId) {
       SELECT * FROM case_financials
       WHERE case_id = ? AND invoice_id IS NULL AND paid_by_client = 0 AND type IN (${EXPENSE_TYPES.map(() => '?').join(',')})
       ORDER BY date, id
-    `).all(caseId, ...EXPENSE_TYPES),
+    `).all(caseId, ...EXPENSE_TYPES).map((row) => openFields(row, ['description'])),
   };
 }
 
@@ -237,7 +237,7 @@ function createFeeInvoice({ case_id, time_log_ids = [], expense_ids = [], fee = 
       return row;
     });
     for (const expense of expenses) {
-      lines.push({ kind: 'expense', source_id: expense.id, quantity: 1, amount: money(expense.amount), description: expense.description || 'مصروف قضائي' });
+      lines.push({ kind: 'expense', source_id: expense.id, quantity: 1, amount: money(expense.amount), description: openField(expense.description) || 'مصروف قضائي' });
     }
     if (lines.length === 0) throw new Error('اختر ساعات أو مصروفات أو أضف بند أتعاب');
 
@@ -307,16 +307,19 @@ function listInvoicesForEta(statuses, limit = 20) {
 const SOURCES = [
   { label: 'رقم القضية', sql: 'SELECT c.id AS case_id, c.case_number AS a FROM legal_cases c' },
   { label: 'المحكمة والدائرة', sql: "SELECT c.id AS case_id, c.court_name || ' ' || COALESCE(c.circuit_name, '') AS a FROM legal_cases c" },
-  { label: 'موضوع الدعوى', sql: 'SELECT c.id AS case_id, c.subject AS a FROM legal_cases c' },
+  { label: 'موضوع الدعوى', sql: 'SELECT c.id AS case_id, c.subject AS a FROM legal_cases c', sealed: true },
   { label: 'الخصم ومحاميه', sql: "SELECT c.id AS case_id, c.opponent_name || ' ' || COALESCE(c.opponent_lawyer, '') AS a FROM legal_cases c" },
   { label: 'الموكل', sql: "SELECT c.id AS case_id, cust.name || ' ' || COALESCE(cust.phone, '') AS a FROM legal_cases c JOIN customers cust ON cust.id = c.client_id" },
   { label: 'ملاحظات القضية', sql: "SELECT c.id AS case_id, COALESCE(c.notes, '') || ' ' || COALESCE(c.power_of_attorney_num, '') AS a FROM legal_cases c", sealed: true },
   { label: 'الجلسات', sql: "SELECT s.case_id, COALESCE(s.session_reason, '') || ' ' || COALESCE(s.court_room, '') AS a FROM court_sessions s" },
   { label: 'الجلسات', sql: "SELECT s.case_id, COALESCE(s.decision, '') AS a FROM court_sessions s", sealed: true },
   { label: 'الجلسات', sql: "SELECT s.case_id, COALESCE(s.notes, '') AS a FROM court_sessions s", sealed: true },
-  { label: 'المهام والمواعيد', sql: "SELECT t.case_id, t.title || ' ' || COALESCE(t.description, '') AS a FROM legal_case_tasks t" },
-  { label: 'المستندات', sql: "SELECT d.case_id, d.title || ' ' || COALESCE(d.notes, '') AS a FROM case_documents d" },
-  { label: 'الماليات', sql: "SELECT f.case_id, COALESCE(f.description, '') || ' ' || COALESCE(f.receipt_number, '') AS a FROM case_financials f" },
+  { label: 'المهام والمواعيد', sql: 'SELECT t.case_id, t.title AS a FROM legal_case_tasks t' },
+  { label: 'المهام والمواعيد', sql: "SELECT t.case_id, COALESCE(t.description, '') AS a FROM legal_case_tasks t", sealed: true },
+  { label: 'المستندات', sql: 'SELECT d.case_id, d.title AS a FROM case_documents d' },
+  { label: 'المستندات', sql: "SELECT d.case_id, COALESCE(d.notes, '') AS a FROM case_documents d", sealed: true },
+  { label: 'الماليات', sql: "SELECT f.case_id, COALESCE(f.receipt_number, '') AS a FROM case_financials f" },
+  { label: 'الماليات', sql: "SELECT f.case_id, COALESCE(f.description, '') AS a FROM case_financials f", sealed: true },
   { label: 'ساعات العمل', sql: 'SELECT l.case_id, l.activity_description AS a FROM lawyer_time_logs l' },
   // a client's calls and notes belong to every file of that client
   { label: 'تواصل مع الموكل', sql: "SELECT c.id AS case_id, i.subject AS a FROM legal_client_interactions i JOIN legal_cases c ON c.client_id = i.customer_id", sealed: true },
@@ -358,7 +361,7 @@ function searchLegal(query, visibleTo = null, limit = 40) {
     WHERE c.id IN (${ids.map(() => '?').join(',')})
     ORDER BY c.updated_at DESC LIMIT ?
   `).all(...ids, limit);
-  return rows.map((row) => ({ ...row, found_in: [...found.get(row.id)] }));
+  return rows.map((row) => ({ ...openFields(row, ['subject']), found_in: [...found.get(row.id)] }));
 }
 
 module.exports = {

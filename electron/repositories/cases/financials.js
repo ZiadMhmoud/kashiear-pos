@@ -3,6 +3,10 @@ const { db } = require('../../database/db');
 const { transactionOf } = require('../../database/transaction');
 const { localTimestamp } = require('../../utils/localDate');
 const { syncFinancialTrust } = require('./practice');
+const { sealField, openFields } = require('../../security/fieldCrypto');
+
+// The description is sealed in the table, plain in what the repository returns.
+const openFinancial = (row) => openFields(row, ['description']);
 
 const LOCKED = 'هذه الحركة مرتبطة بفاتورة أتعاب، ألغِ الفاتورة أولًا';
 
@@ -15,11 +19,11 @@ function getFinancialsByCaseId(caseId) {
     LEFT JOIN users u ON f.user_id = u.id
     WHERE f.case_id = ?
     ORDER BY f.date DESC
-  `).all(caseId);
+  `).all(caseId).map(openFinancial);
 }
 
 function getFinancialReceipt(financialId) {
-  return db.prepare(`
+  const row = db.prepare(`
     SELECT f.*, c.case_number, c.court_name, cust.name AS client_name,
            u.full_name AS recorded_by_name
     FROM case_financials f
@@ -27,7 +31,8 @@ function getFinancialReceipt(financialId) {
     LEFT JOIN customers cust ON cust.id = c.client_id
     LEFT JOIN users u ON u.id = f.user_id
     WHERE f.id = ?
-  `).get(financialId) || null;
+  `).get(financialId);
+  return row ? openFinancial(row) : null;
 }
 
 function createFinancial(data) {
@@ -43,7 +48,7 @@ function createFinancial(data) {
       data.type,
       Number(data.amount),
       data.date || localTimestamp(),
-      data.description || null,
+      sealField(data.description || null),
       data.paid_by_client !== undefined ? (data.paid_by_client ? 1 : 0) : 1,
       data.receipt_number || null,
       data.user_id || null
@@ -59,7 +64,7 @@ function createFinancial(data) {
     }
 
     syncFinancialTrust(res.lastInsertRowid);
-    return db.prepare('SELECT * FROM case_financials WHERE id = ?').get(res.lastInsertRowid);
+    return openFinancial(db.prepare('SELECT * FROM case_financials WHERE id = ?').get(res.lastInsertRowid));
   });
   return create();
 }
@@ -80,7 +85,7 @@ function updateFinancial(id, data) {
       nextType,
       nextAmount,
       data.date ?? previous.date,
-      Object.hasOwn(data, 'description') ? data.description : previous.description,
+      sealField(Object.hasOwn(data, 'description') ? data.description : previous.description),
       data.paid_by_client === undefined ? previous.paid_by_client : (data.paid_by_client ? 1 : 0),
       Object.hasOwn(data, 'receipt_number') ? data.receipt_number : previous.receipt_number,
       id
@@ -99,7 +104,7 @@ function updateFinancial(id, data) {
     }
 
     syncFinancialTrust(id);
-    return db.prepare('SELECT * FROM case_financials WHERE id = ?').get(id);
+    return openFinancial(db.prepare('SELECT * FROM case_financials WHERE id = ?').get(id));
   });
   return update();
 }

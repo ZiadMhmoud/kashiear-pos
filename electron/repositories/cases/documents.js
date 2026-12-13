@@ -1,6 +1,10 @@
 // Case documents and their versions.
 const { db } = require('../../database/db');
 const { transactionOf } = require('../../database/transaction');
+const { sealField, openFields } = require('../../security/fieldCrypto');
+
+// Notes are sealed in the table, plain in what the repository returns.
+const openDocument = (row) => openFields(row, ['notes']);
 
 function getDocumentsByCaseId(caseId) {
   return db.prepare(`
@@ -11,7 +15,7 @@ function getDocumentsByCaseId(caseId) {
     LEFT JOIN users u ON d.uploaded_by = u.id
     WHERE d.case_id = ?
     ORDER BY d.created_at DESC
-  `).all(caseId);
+  `).all(caseId).map(openDocument);
 }
 
 function createDocument(data) {
@@ -27,7 +31,7 @@ function createDocument(data) {
       data.file_path,
       data.file_size || null,
       data.uploaded_by || null,
-      data.notes || null
+      sealField(data.notes || null)
     );
     db.prepare(`
       INSERT INTO case_document_versions (document_id, version, file_path, file_size, uploaded_by)
@@ -35,7 +39,7 @@ function createDocument(data) {
     `).run(res.lastInsertRowid, data.file_path, data.file_size || null, data.uploaded_by || null);
     return res.lastInsertRowid;
   });
-  return db.prepare('SELECT * FROM case_documents WHERE id = ?').get(create());
+  return openDocument(db.prepare('SELECT * FROM case_documents WHERE id = ?').get(create()));
 }
 
 function updateDocument(id, data) {
@@ -48,7 +52,7 @@ function updateDocument(id, data) {
     const entries = Object.entries(columns).filter(([key]) => Object.hasOwn(data, key));
     if (entries.length) {
       db.prepare(`UPDATE case_documents SET ${entries.map(([, column]) => `${column} = ?`).join(', ')} WHERE id = ?`)
-        .run(...entries.map(([key]) => data[key]), id);
+        .run(...entries.map(([key]) => (key === 'notes' ? sealField(data[key]) : data[key])), id);
     }
     if (data.versionFile) {
       const current = getDocumentById(id);
@@ -80,7 +84,7 @@ function deleteDocument(id) {
 }
 
 function getDocumentById(id) {
-  return db.prepare('SELECT * FROM case_documents WHERE id = ?').get(id) || null;
+  return openDocument(db.prepare('SELECT * FROM case_documents WHERE id = ?').get(id)) || null;
 }
 
 function getDocumentVersion(documentId, version) {

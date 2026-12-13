@@ -1,4 +1,5 @@
 const { db } = require('../database/db');
+const { openField, openFields } = require('../security/fieldCrypto');
 
 function getCourts({ search = '', courtType = '', status = 'active', page = 1, pageSize = 10 } = {}) {
   const clauses = [];
@@ -184,7 +185,7 @@ function getCourtProfile(id) {
     WHERE c.court_id = ?
     ORDER BY datetime(c.updated_at) DESC
     LIMIT 100
-  `).all(id);
+  `).all(id).map((row) => openFields(row, ['subject']));
 
   const documents = db.prepare(`
     SELECT d.id, d.title, d.doc_type, datetime(d.created_at, 'localtime') AS created_at, c.id AS case_id, c.case_number
@@ -200,7 +201,7 @@ function getCourtProfile(id) {
     WHERE c.court_id = ? AND f.type NOT IN ('retainer_deposit', 'fee_payment')
     ORDER BY datetime(f.date) DESC
     LIMIT 50
-  `).all(id);
+  `).all(id).map((row) => openFields(row, ['description']));
   const expensesTotal = db.prepare(`
     SELECT COALESCE(SUM(f.amount), 0) AS total
     FROM case_financials f JOIN legal_cases c ON c.id = f.case_id
@@ -244,7 +245,7 @@ function getCourtProfile(id) {
       SELECT 'case', datetime(c.created_at, 'localtime'), c.id, c.case_number, c.subject, NULL
       FROM legal_cases c WHERE c.court_id = @id
     ) ORDER BY at DESC LIMIT 6
-  `).all({ id });
+  `).all({ id }).map((row) => ({ ...row, detail: openField(row.detail) })); // detail is a case subject for kind 'case'
 
   return { court, stats, upcoming, cases, documents, expenses, expensesTotal, circuits, activity };
 }

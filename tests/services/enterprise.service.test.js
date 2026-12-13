@@ -60,6 +60,25 @@ describe('Enterprise Framework Service Unit Tests', () => {
     expect(getModules().find((module) => module.key === 'users')?.is_enabled).toBe(1);
   });
 
+  test('the restaurant gets the suppliers module: new by default, and an install on the old list on start', () => {
+    const settingsOf = () => JSON.parse(getBusinessProfiles().find((p) => p.key === 'cafe_restaurant').settings_json);
+    try {
+      expect(settingsOf().enabled_modules).toContain('purchases');
+
+      const old = { ...settingsOf(), enabled_modules: ['pos', 'inventory', 'reports', 'settings', 'shifts', 'users', 'enterprise'] };
+      db.prepare("UPDATE business_profiles SET settings_json = ? WHERE key = 'cafe_restaurant'").run(JSON.stringify(old));
+      setActiveBusinessProfile('cafe_restaurant');
+      setModuleEnabled('purchases', false);
+
+      seedEnterpriseDefaults();
+
+      expect(settingsOf().enabled_modules).toContain('purchases');
+      expect(getModules().find((module) => module.key === 'purchases').is_enabled).toBe(1);
+    } finally {
+      setActiveBusinessProfile('retail');
+    }
+  });
+
   test('CRM migration restores last_interaction_at on older customer schemas', () => {
     migrateCRMTables(); // مفيش ضمان إن مجموعة اختبارات تانية شغلت المايجريشن قبل كدا على نفس قاعدة البيانات
     db.exec('ALTER TABLE customers DROP COLUMN last_interaction_at');

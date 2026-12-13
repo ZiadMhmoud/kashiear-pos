@@ -10,7 +10,7 @@ const { sealField, openFields } = require('../../security/fieldCrypto');
 const { matchCases } = require('./practice');
 
 // Sealed in the table, plain in what the repository returns.
-const SECRET_COLUMNS = ['power_of_attorney_num', 'notes'];
+const SECRET_COLUMNS = ['power_of_attorney_num', 'notes', 'subject'];
 const openCase = (row) => openFields(row, SECRET_COLUMNS);
 
 function getCaseLawyers() {
@@ -163,7 +163,7 @@ function createCase(data) {
       data.client_role || 'plaintiff',
       data.opponent_name,
       data.opponent_lawyer || null,
-      data.subject,
+      sealField(data.subject),
       data.case_type || 'civil',
       data.assigned_lawyer_id || null,
       data.billing_type || 'fixed',

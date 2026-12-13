@@ -79,7 +79,7 @@ describe('recordSessionOutcome', () => {
 
     const interaction = db.prepare('SELECT * FROM legal_client_interactions').get();
     expect(interaction.customer_id).toBe(1);
-    expect(interaction.subject).toContain('تأجيل');
+    expect(require('../../electron/security/fieldCrypto').openField(interaction.subject)).toContain('تأجيل'); // sealed in the table
   });
 
   test('a verdict closes the case without a next hearing and keeps its result and date', () => {

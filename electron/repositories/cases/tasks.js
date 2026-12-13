@@ -1,8 +1,9 @@
 // Case tasks and their reminders.
 const { db } = require('../../database/db');
-const { openFields } = require('../../security/fieldCrypto');
+const { sealField, openFields } = require('../../security/fieldCrypto');
 
-const openTask = (row) => openFields(row, ['session_decision']); // the session's decision is sealed in its table
+// description is sealed in the table, and so is the decision of the session joined in
+const openTask = (row) => openFields(row, ['description', 'session_decision']);
 
 function getTasksByCaseId(caseId) {
   return db.prepare(`
@@ -47,7 +48,7 @@ function createTask(data) {
     data.case_id,
     data.session_id || null,
     data.title,
-    data.description || null,
+    sealField(data.description || null),
     data.due_at,
     data.reminder_at || null,
     data.assigned_lawyer_id || null,
@@ -85,7 +86,7 @@ function updateTask(id, data) {
     }
     assignments.push('updated_at = CURRENT_TIMESTAMP');
     db.prepare(`UPDATE legal_case_tasks SET ${assignments.join(', ')} WHERE id = ?`)
-      .run(...entries.map(([key]) => data[key]), id);
+      .run(...entries.map(([key]) => (key === 'description' ? sealField(data[key]) : data[key])), id);
   }
   return getTaskById(id);
 }
@@ -110,7 +111,7 @@ function getUpcomingDeadlines(referenceDate, limit = 8) {
       AND c.status != 'closed'
     ORDER BY t.due_at ASC, t.id ASC
     LIMIT ?
-  `).all(referenceDate, limit);
+  `).all(referenceDate, limit).map(openTask);
 }
 
 function getDueCaseTaskReminders() {

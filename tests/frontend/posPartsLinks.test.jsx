@@ -50,3 +50,22 @@ describe('POS parts shortcuts', () => {
     expect(screen.queryByRole('button', { name: /جرد المخزن/ })).toBeNull();
   });
 });
+
+describe('POS suppliers shortcut', () => {
+  test('the restaurant has a suppliers button that opens the suppliers screen', () => {
+    const onOpenPage = bar('cafe_restaurant');
+    fireEvent.click(screen.getByRole('button', { name: /الموردين/ }));
+    expect(onOpenPage).toHaveBeenCalledWith('suppliers', {});
+    expect(screen.queryByRole('button', { name: /جرد المخزن/ })).toBeNull(); // only the suppliers one, not the parts set
+  });
+
+  test('a restaurant cashier without suppliers.view does not see it', () => {
+    bar('cafe_restaurant', { user: cashier });
+    expect(screen.queryByRole('button', { name: /الموردين/ })).toBeNull();
+  });
+
+  test.each(['retail', 'grocery', 'auto_workshop'])('%s has no suppliers button on the POS bar', (key) => {
+    bar(key);
+    expect(screen.queryByRole('button', { name: /الموردين/ })).toBeNull();
+  });
+});

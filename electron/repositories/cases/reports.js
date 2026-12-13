@@ -25,7 +25,7 @@ function getDailyDocket(targetDate = null) {
     LEFT JOIN users u ON s.assigned_lawyer_id = u.id
     WHERE date(s.session_date) = date(?)
     ORDER BY c.court_name ASC, s.session_date ASC
-  `).all(d).map((row) => openFields(row, ['decision', 'notes']));
+  `).all(d).map((row) => openFields(row, ['decision', 'notes', 'case_subject']));
 }
 
 function getLawFirmDashboard(targetDate, nextWeekEndDate, visibleTo = null) {
@@ -68,7 +68,7 @@ function getLawFirmDashboard(targetDate, nextWeekEndDate, visibleTo = null) {
     ${ownIds ? `AND f.case_id IN ${ownIds}` : ''}
     ORDER BY f.date DESC, f.id DESC
     LIMIT 20
-  `).all(targetDate);
+  `).all(targetDate).map((row) => openFields(row, ['description']));
 
   return {
     date: targetDate,
@@ -265,7 +265,7 @@ function getLawFirmReport(startDate, endDate, filters = {}, today = endDate) {
     LEFT JOIN users u ON u.id = f.user_id
     WHERE date(f.date, 'localtime') BETWEEN date(?) AND date(?)${filter.sql}
     ORDER BY f.date DESC, f.id DESC
-  `).all(...range);
+  `).all(...range).map((row) => openFields(row, ['description', 'case_subject']));
 
   const filterOptions = {
     courts: db.prepare(`

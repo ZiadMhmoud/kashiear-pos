@@ -8,7 +8,7 @@ const { sealField, openFields } = require('../../security/fieldCrypto');
 
 // What happened in court is sealed in the table, plain in what the repository returns.
 const SECRET_COLUMNS = ['decision', 'notes'];
-const openSession = (row) => openFields(row, SECRET_COLUMNS);
+const openSession = (row) => openFields(row, [...SECRET_COLUMNS, 'case_subject']); // case_subject: the case's sealed subject, joined in
 
 function getSessionsByCaseId(caseId) {
   return db.prepare(`

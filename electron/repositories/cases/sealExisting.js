@@ -6,14 +6,29 @@ const { sealField, sealProfileJson, isCurrent } = require('../../security/fieldC
 
 const needsSeal = (value) => Boolean(value) && !isCurrent(value);
 
+// One sensitive free-text column per table (fixed names, never user input).
+const SEALED_TEXT_COLUMNS = [
+  ['legal_case_tasks', 'description'],
+  ['case_financials', 'description'],
+  ['case_documents', 'notes'],
+  ['client_trust_transactions', 'description'],
+];
+
 function sealExistingLegalFields() {
   let sealed = 0;
   transactionOf(db).wrap(() => {
-    for (const row of db.prepare('SELECT id, power_of_attorney_num, notes FROM legal_cases').all()) {
-      if (!needsSeal(row.power_of_attorney_num) && !needsSeal(row.notes)) continue;
-      db.prepare('UPDATE legal_cases SET power_of_attorney_num = ?, notes = ? WHERE id = ?')
-        .run(sealField(row.power_of_attorney_num), sealField(row.notes), row.id);
+    for (const row of db.prepare('SELECT id, power_of_attorney_num, notes, subject FROM legal_cases').all()) {
+      if (!needsSeal(row.power_of_attorney_num) && !needsSeal(row.notes) && !needsSeal(row.subject)) continue;
+      db.prepare('UPDATE legal_cases SET power_of_attorney_num = ?, notes = ?, subject = ? WHERE id = ?')
+        .run(sealField(row.power_of_attorney_num), sealField(row.notes), sealField(row.subject), row.id);
       sealed += 1;
+    }
+    for (const [table, column] of SEALED_TEXT_COLUMNS) {
+      for (const row of db.prepare(`SELECT id, ${column} AS value FROM ${table}`).all()) {
+        if (!needsSeal(row.value)) continue;
+        db.prepare(`UPDATE ${table} SET ${column} = ? WHERE id = ?`).run(sealField(row.value), row.id);
+        sealed += 1;
+      }
     }
     for (const row of db.prepare('SELECT id, decision, notes FROM court_sessions').all()) {
       if (!needsSeal(row.decision) && !needsSeal(row.notes)) continue;
