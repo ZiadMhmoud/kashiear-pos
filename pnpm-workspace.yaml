@@ -4,7 +4,7 @@ allowBuilds:
   better-sqlite3-multiple-ciphers: false
   electron-winstaller: false
   esbuild: true
-  msgpackr-extract: set this to true or false
+  msgpackr-extract: false
   unrs-resolver: true
 overrides:
   # GHSA-27r3-jxmh-p828 (DoS): express 4 still pulls a 1.20.x older than the fix.
