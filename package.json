@@ -32,6 +32,7 @@
     "package:mac": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --mac --x64 --arm64 --publish never"
   },
   "jest": {
+    "globalSetup": "<rootDir>/tests/helpers/jestGlobalSetup.js",
     "moduleNameMapper": {
       "^better-sqlite3$": "better-sqlite3-multiple-ciphers"
     },
