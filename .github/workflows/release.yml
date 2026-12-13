@@ -39,7 +39,11 @@ jobs:
           node-version: 24
           cache: pnpm
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run release:win
+      # On failure, surface the last log lines as an annotation (readable without logging in).
+      - shell: bash
+        run: |
+          set -o pipefail
+          pnpm run release:win 2>&1 | tee build.log || { echo "::error::$(grep -v 'no-unused-vars\|warning' build.log | tail -n 20 | cut -c1-300 | tr '\n' '|')"; exit 1; }
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           # Optional Windows signing: base64 of the .pfx and its password.
@@ -63,7 +67,10 @@ jobs:
           cache: pnpm
       - run: sudo apt-get update && sudo apt-get install -y fakeroot rpm squashfs-tools
       - run: pnpm install --frozen-lockfile
-      - run: pnpm run release:linux
+      - shell: bash
+        run: |
+          set -o pipefail
+          pnpm run release:linux 2>&1 | tee build.log || { echo "::error::$(grep -v 'no-unused-vars\|warning' build.log | tail -n 20 | cut -c1-300 | tr '\n' '|')"; exit 1; }
         env:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           FOX_LICENSE_TIME_URL: ${{ secrets.FOX_LICENSE_TIME_URL }}
