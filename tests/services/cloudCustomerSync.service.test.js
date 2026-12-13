@@ -35,6 +35,7 @@ const cloudCustomerSync = require('../../electron/services/cloudCustomerSync.ser
 const LICENSE = 'FOX1-ABCDE-FGHJK-MNPQR';
 
 // No real network: the Worker is replaced by a fetch that records what the desktop sent.
+const acceptDisclosure = () => mockSettings.set('cloud_customer_sync_consent_version', require('../../shared/cloudCustomerSyncDisclosure.json').version);
 let calls = [];
 let pullPayload = { success: true, customers: [] };
 
@@ -42,6 +43,7 @@ beforeEach(() => {
   calls = [];
   mockSettings.clear();
   mockSettings.set('license_key', LICENSE);
+  acceptDisclosure();
   mockDb.prepare('DELETE FROM customers').run();
   global.fetch = jest.fn(async (url, options = {}) => {
     calls.push({ url: String(url), options });
@@ -73,6 +75,7 @@ describe('Cloud Customer Sync Service', () => {
 
   test('a trial copy syncs too, with a key of its own that it keeps', async () => {
     mockSettings.clear();
+    acceptDisclosure();
     mockDb.prepare('INSERT INTO customers (uuid, name) VALUES (?, ?)').run('u-2', 'عميل');
 
     expect((await cloudCustomerSync.pushCustomersToCloud()).success).toBe(true);
@@ -86,6 +89,7 @@ describe('Cloud Customer Sync Service', () => {
 
   test('activating switches the credential to the licence key', async () => {
     mockSettings.clear();
+    acceptDisclosure();
     mockDb.prepare('INSERT INTO customers (uuid, name) VALUES (?, ?)').run('u-5', 'عميل');
     await cloudCustomerSync.pushCustomersToCloud();
 

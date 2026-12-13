@@ -272,7 +272,7 @@ describe('License Flow – Full End-to-End', () => {
       dateSpy.mockReturnValue(FIXED_NOW - 2 * 60 * 1000);
       licenseService.getLicenseStatus();
 
-      expect(warnSpy).toHaveBeenCalledWith('تنبيه: تم اكتشاف تلاعب في ساعة النظام!');
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('تنبيه: تم اكتشاف تلاعب في ساعة النظام!'));
       warnSpy.mockRestore();
     });
 

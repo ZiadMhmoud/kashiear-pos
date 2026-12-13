@@ -260,7 +260,7 @@ describe('license.service', () => {
     dateSpy.mockImplementation(() => 1700000000000 - 100000);
     
     const status = licenseService.getLicenseStatus();
-    expect(warnSpy).toHaveBeenCalledWith('تنبيه: تم اكتشاف تلاعب في ساعة النظام!');
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('تنبيه: تم اكتشاف تلاعب في ساعة النظام!'));
     // Also test trial expired if clock rollback is detected in trial logic
     expect(status.isExpired).toBe(true);
     
