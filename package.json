@@ -1,6 +1,6 @@
 {
   "name": "foxcloud",
-  "version": "1.0.9",
+  "version": "1.0.10",
   "description": "نظام ERP متكامل متعدد القطاعات: نقاط البيع والمخزون والمشتريات وCRM والموارد البشرية والتقارير",
   "main": "electron-entry.js",
   "scripts": {
@@ -27,6 +27,7 @@
     "release:win": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --arm64 --publish always -c.win.signAndEditExecutable=true",
     "release:mac": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --mac --x64 --arm64 --publish always",
     "release:linux": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --linux --x64 --arm64 --publish always",
+    "package:all": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --linux --x64 --publish never",
     "package:dir": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --win --x64 --arm64 --dir",
     "package:linux": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --linux --x64 --arm64 --publish never",
     "package:mac": "npm run verify:license-time && npm run build && npm run rebuild && electron-builder --mac --x64 --arm64 --publish never"
@@ -82,7 +83,7 @@
     ],
     "win": {
       "target": "nsis",
-      "signAndEditExecutable": false,
+      "signAndEditExecutable": true,
       "icon": "build/icon.ico"
     },
     "nsis": {
@@ -96,9 +97,12 @@
     },
     "linux": {
       "target": [
-        "AppImage"
+        "AppImage",
+        "deb"
       ],
       "category": "Office",
+      "maintainer": "foxcloud <info@example.com>",
+      "synopsis": "foxcloud POS",
       "icon": "build/icon.png"
     },
     "mac": {
