@@ -90,6 +90,7 @@ CREATE TABLE IF NOT EXISTS products (
     image_path TEXT,
     is_service INTEGER NOT NULL DEFAULT 0,
     sold_by_weight INTEGER NOT NULL DEFAULT 0, -- بيتباع بالكيلو: الكاشير بيُسأل عن الوزن
+    unit TEXT, -- وحدة قياس المكوّن (كيلو، لتر، قطعة)
     kind TEXT NOT NULL DEFAULT 'stock' CHECK(kind IN ('stock','menu')), -- مطعم: طبق في المنيو (menu) أو مكوّن في المخزون (stock)
     is_active INTEGER NOT NULL DEFAULT 1,
     created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
