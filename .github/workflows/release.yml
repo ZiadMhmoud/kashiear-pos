@@ -90,17 +90,29 @@ jobs:
           GH_TOKEN: ${{ secrets.RELEASES_TOKEN }}
           PERCENT: '100'
         run: |
-          release_id=$(gh api "repos/ZiadMhmoud/fox-releases/releases" --paginate --jq ".[] | select(.tag_name==\"$GITHUB_REF_NAME\") | .id" | head -n1)
+          R=ZiadMhmoud/fox-releases
+          # Each build job can open its own draft for the same tag. Pick the one that holds the Windows
+          # manifest, then copy over any asset the other drafts hold that it lacks (e.g. the .blockmap).
+          gh api "repos/$R/releases" --paginate > all.json
+          release_id=$(jq -r --arg t "$GITHUB_REF_NAME" '[.[] | select(.tag_name==$t and .draft and (.assets | map(.name) | index("latest.yml")))][0].id // empty' all.json)
           if [ -z "$release_id" ]; then
-            echo "::error::No draft GitHub release found for $GITHUB_REF_NAME."
+            echo "::error::No draft GitHub release with latest.yml found for $GITHUB_REF_NAME."
             exit 1
           fi
-          gh api "repos/ZiadMhmoud/fox-releases/releases/$release_id" > release.json
+          have=$(jq -r --argjson id "$release_id" '.[] | select(.id==$id) | .assets[].name' all.json)
+          jq -r --arg t "$GITHUB_REF_NAME" --argjson id "$release_id" '.[] | select(.tag_name==$t and .draft and .id!=$id) | .assets[] | "\(.id)\t\(.name)"' all.json | while IFS=$'\t' read -r other_asset_id other_name; do
+            echo "$have" | grep -qxF "$other_name" && continue
+            gh api -H "Accept: application/octet-stream" "repos/$R/releases/assets/$other_asset_id" > "copy-$other_name"
+            gh api --method POST "https://uploads.github.com/repos/$R/releases/$release_id/assets?name=$other_name" \
+              -H "Content-Type: application/octet-stream" --input "copy-$other_name" > /dev/null
+          done
+          gh api "repos/$R/releases/$release_id" > release.json
           for asset_name in latest.yml latest-linux.yml; do
             asset_id=$(jq -r --arg name "$asset_name" '.assets[] | select(.name==$name) | .id' release.json | head -n1)
             if [ -z "$asset_id" ]; then
-              echo "::error::Missing updater manifest $asset_name."
-              exit 1
+              [ "$asset_name" = latest.yml ] && { echo "::error::Missing updater manifest $asset_name."; exit 1; }
+              echo "::warning::Skipping $asset_name: not in the release."
+              continue
             fi
             gh api -H "Accept: application/octet-stream" "repos/ZiadMhmoud/fox-releases/releases/assets/$asset_id" > "$asset_name"
             node scripts/set-rollout.js "$asset_name" "$PERCENT"
