@@ -27,7 +27,7 @@ export function UserProvider({ children }) {
       }
       if (authApi.isSetupRequired?.isAvailable?.()) {
         const required = Boolean(await authApi.isSetupRequired());
-        setSetupStatus(null);
+        setSetupStatus({ setupRequired: required, hasAdmin: !required });
         setSetupRequired(required);
         return { setupRequired: required };
       }

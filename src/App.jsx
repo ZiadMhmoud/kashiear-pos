@@ -25,6 +25,9 @@ import { isBusinessProfilePageEnabled } from './utils/businessProfilePages.js';
 import PageTutorial from './components/PageTutorial.jsx';
 import { canAccessPage, isAdminUser, resolveRoutePageFromLocation } from './utils/accessControl.js';
 import useRealtimeSync from './hooks/useRealtimeSync.js';
+import usePageHistory from './hooks/usePageHistory.js';
+import NavToolbar from './components/NavToolbar.jsx';
+import { queryClient } from './queryClient.js';
 import * as inventoryApi from './api/inventory.js';
 import * as licenseApi from './api/license.js';
 import useIdleLogout from './hooks/useIdleLogout.js';
@@ -80,12 +83,18 @@ const UpdatesPage = lazy(() => import('./pages/UpdatesPage.jsx'));
 
 function AppContent() {
   useRealtimeSync();
-  const { currentUser, setCurrentUser, logout, setupRequired, loadingSession } = useUser();
+  const { currentUser, setCurrentUser, logout, setupRequired, setupStatus, loadingSession } = useUser();
   const { configuration, isModuleEnabled } = useBusinessProfile();
   const { settings } = useSettings();
   const profileKey = configuration?.profile?.key || settings?.business_type || settings?.onboarding_sector || 'retail';
   const defaultPage = profileKey === 'law_firm' ? 'today' : profileKey === 'crm' ? 'crm' : 'pos';
   const [activePage, setActivePage] = useState(() => resolveRoutePageFromLocation(window.location) || defaultPage);
+  const history = usePageHistory(activePage, setActivePage);
+  const [reloadKey, setReloadKey] = useState(0); // تحديث الصفحة الحالية: إعادة تركيبها + إعادة جلب بياناتها (من غير ما نعيد تحميل التطبيق كله)
+  const reloadPage = useCallback(() => {
+    queryClient.invalidateQueries();
+    setReloadKey((k) => k + 1);
+  }, []);
   const prevDefaultPageRef = useRef(defaultPage);
   const [caseToOpen, setCaseToOpen] = useState(null);
   const [openNewCaseOnLoad, setOpenNewCaseOnLoad] = useState(false);
@@ -329,7 +338,9 @@ function AppContent() {
     );
   }
 
-  if (setupRequired) {
+  // الدخول مسموح فقط لو الأدمن موجود فعلاً (محلياً، أو على السيرفر المركزي لأن preload بيرجّع hasAdmin:true هناك).
+  // لو الحالة مجهولة أو مفيش أدمن، نفتح الإعداد الأولي بدل شاشة الدخول.
+  if (setupRequired || (!currentUser && setupStatus?.hasAdmin !== true)) {
     return <InitialSetupPage />;
   }
 
@@ -466,7 +477,7 @@ function AppContent() {
 
   return (
     <MobileScannerProvider enabled={Boolean(currentUser)}>
-      <PageErrorBoundary key={activePage} pageName={activePage}>
+      <PageErrorBoundary key={`${activePage}:${reloadKey}`} pageName={activePage}>
       <div className="app-layout">
         {profileKey === 'law_firm' && currentUser && <LegalQuickSearch onNavigate={navigateToPage} />}
         {profileKey === 'law_firm' && currentUser && <LegalFeedbackHost onNavigate={navigateToPage} />}
@@ -486,6 +497,7 @@ function AppContent() {
           onOpenReview={() => setShowReviewModal(true)}
         />
         <main className="main-content">
+          <NavToolbar canBack={history.canBack} canForward={history.canForward} onBack={history.back} onForward={history.forward} onReload={reloadPage} onHome={goHome} />
           <ClockSkewGuard />
           <LicenseBanner
             status={licenseStatus}
